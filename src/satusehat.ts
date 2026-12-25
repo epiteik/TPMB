@@ -97,12 +97,19 @@ export interface SatusehatItem {
   changed: boolean;
 }
 
+interface EnvStoredConfig {
+  organizationId?: string;
+  clientId?: string;
+  practitionerIhs?: string;
+  locationId?: string;
+}
 interface StoredConfig {
   environment?: string;
   organizationId?: string;
   clientId?: string;
   practitionerIhs?: string;
   locationId?: string;
+  envs?: Partial<Record<SatusehatEnvironment, EnvStoredConfig>>;
 }
 type EnvState = "draft" | "waiting_credentials" | "queued" | "sent" | "failed";
 /** Keadaan kirim satu kunjungan di SATU lingkungan. Sandbox dan
@@ -453,6 +460,21 @@ export function normalizeIcd(value: unknown): IcdDiagnosis[] {
   return [...out.filter((x) => x.primary), ...out.filter((x) => !x.primary)];
 }
 
+function extractEnvConfig(c: StoredConfig, env: SatusehatEnvironment): EnvStoredConfig {
+  const fromMap = c.envs?.[env];
+  if (fromMap) return fromMap;
+  const legacyEnv: SatusehatEnvironment = c.environment === "production" ? "production" : "sandbox";
+  if (legacyEnv === env && !c.envs) {
+    return {
+      organizationId: c.organizationId,
+      clientId: c.clientId,
+      practitionerIhs: c.practitionerIhs,
+      locationId: c.locationId,
+    };
+  }
+  return {};
+}
+
 async function storedConfig(kv: Kv, state: ClinicRecord): Promise<StoredConfig> {
   const current = await readJson<StoredConfig | null>(kv, sec.KEYS.satusehatConfig, null);
   if (current) return current;
@@ -460,37 +482,47 @@ async function storedConfig(kv: Kv, state: ClinicRecord): Promise<StoredConfig> 
   // Ia dibaca sekali sebagai titik awal, sedangkan penyimpanan baru berada
   // di kunci server tersendiri agar simpan state klien tidak bisa menimpanya.
   const old = rec(rec(state["settings"])["satusehat"]);
-  return {
-    environment: s(old["environment"]) || "sandbox",
+  const env: SatusehatEnvironment = s(old["environment"]) === "production" ? "production" : "sandbox";
+  const entry: EnvStoredConfig = {
     organizationId: s(old["organizationId"]),
     clientId: s(old["clientId"]),
     practitionerIhs: s(old["practitionerIhs"]),
     locationId: s(old["locationId"]),
   };
+  return { environment: env, ...entry, envs: { [env]: entry } };
 }
 
-export async function configFor(kv: Kv, state: ClinicRecord): Promise<SatusehatConfig> {
-  const c = await storedConfig(kv, state);
-  const secret = await kv.read(sec.KEYS.secret);
-  const environment: SatusehatEnvironment = c.environment === "production" ? "production" : "sandbox";
+async function buildConfigForEnv(
+  kv: Kv,
+  c: StoredConfig,
+  environment: SatusehatEnvironment,
+): Promise<SatusehatConfig> {
+  const e = extractEnvConfig(c, environment);
+  const secretSet = await sec.hasSatusehatSecret(kv, environment);
   const config: SatusehatConfig = {
     environment,
-    organizationId: s(c.organizationId).trim(),
-    clientId: s(c.clientId).trim(),
-    practitionerIhs: s(c.practitionerIhs).trim(),
-    locationId: s(c.locationId).trim(),
-    secretSet: Boolean(secret),
-    secretMasked: secret ? "••••••••••••" : "",
+    organizationId: s(e.organizationId).trim(),
+    clientId: s(e.clientId).trim(),
+    practitionerIhs: s(e.practitionerIhs).trim(),
+    locationId: s(e.locationId).trim(),
+    secretSet,
+    secretMasked: secretSet ? "••••••••••••" : "",
     credentialsComplete: false,
     missing: [],
   };
   if (!config.organizationId) config.missing.push("Organization ID");
   if (!config.clientId) config.missing.push("Client ID");
-  if (!secret) config.missing.push("Client Secret");
+  if (!secretSet) config.missing.push("Client Secret");
   if (!config.practitionerIhs) config.missing.push("Nomor IHS bidan/praktisi");
   if (!config.locationId) config.missing.push("Location ID ruangan TPMB");
   config.credentialsComplete = config.missing.length === 0;
   return config;
+}
+
+export async function configFor(kv: Kv, state: ClinicRecord): Promise<SatusehatConfig> {
+  const c = await storedConfig(kv, state);
+  const environment: SatusehatEnvironment = c.environment === "production" ? "production" : "sandbox";
+  return buildConfigForEnv(kv, c, environment);
 }
 
 function validDate(date: string): boolean {
@@ -709,6 +741,11 @@ async function freshItem(
 export async function getSatusehatStatus(kv: Kv, token: string) {
   await sec.requireBidanSession(kv, token, "membuka antrean SATUSEHAT");
   const { state, entries, config } = await loadAll(kv);
+  const stored = await storedConfig(kv, state);
+  const [sandboxCfg, productionCfg] = await Promise.all([
+    buildConfigForEnv(kv, stored, "sandbox"),
+    buildConfigForEnv(kv, stored, "production"),
+  ]);
   const items = candidates(state, entries, config).map((c) => itemFor(c, config));
   const counts = { total: items.length, notReady: 0, ready: 0, waitingCredentials: 0, queued: 0, sent: 0, failed: 0, changed: 0 };
   for (const item of items) {
@@ -720,7 +757,13 @@ export async function getSatusehatStatus(kv: Kv, token: string) {
     else if (item.status === "changed") counts.changed++;
     else counts.failed++;
   }
-  return { config, counts, items: items.slice(0, 300), truncated: items.length > 300 };
+  return {
+    config,
+    configs: { sandbox: sandboxCfg, production: productionCfg },
+    counts,
+    items: items.slice(0, 300),
+    truncated: items.length > 300,
+  };
 }
 
 export async function saveSatusehatConfig(
@@ -738,8 +781,7 @@ export async function saveSatusehatConfig(
       throw new Error(`${label} terlalu panjang. Periksa lagi salinannya dari Kemenkes, lalu simpan ulang.`);
     }
   }
-  const clean: StoredConfig = {
-    environment: input.environment,
+  const envEntry: EnvStoredConfig = {
     organizationId: input.organizationId.trim(),
     clientId: input.clientId.trim(),
     practitionerIhs: input.practitionerIhs.trim(),
@@ -754,6 +796,16 @@ export async function saveSatusehatConfig(
       kv.read(sec.KEYS.satusehatConfig), kv.read(sec.KEYS.auth),
     ]);
     sec.assertBidanAuthGen(authRaw, gen);
+    let prev: StoredConfig = {};
+    try { prev = JSON.parse(configRaw || "{}") as StoredConfig; } catch { prev = {}; }
+    const otherEnv: SatusehatEnvironment = input.environment === "production" ? "sandbox" : "production";
+    const clean: StoredConfig = {
+      environment: input.environment,
+      envs: {
+        [otherEnv]: extractEnvConfig(prev, otherEnv),
+        [input.environment]: envEntry,
+      },
+    };
     const claimed = await sec.claimWrites(kv, [
       { key: sec.KEYS.satusehatConfig, expected: configRaw, value: JSON.stringify(clean) },
       { key: sec.KEYS.auth, expected: authRaw, value: authRaw },
@@ -765,7 +817,7 @@ export async function saveSatusehatConfig(
   tokenCache.clear();
   await sec.appendServerAuditGuarded(
     kv, "Bridging", "Atur SATUSEHAT",
-    `Lingkungan ${input.environment}; Organization ID ${clean.organizationId ? "terisi" : "kosong"}, Client ID ${clean.clientId ? "terisi" : "kosong"}, IHS praktisi ${clean.practitionerIhs ? "terisi" : "kosong"}, Location ID ${clean.locationId ? "terisi" : "kosong"}. Secret tidak dicatat.`,
+    `Lingkungan ${input.environment}; Organization ID ${envEntry.organizationId ? "terisi" : "kosong"}, Client ID ${envEntry.clientId ? "terisi" : "kosong"}, IHS praktisi ${envEntry.practitionerIhs ? "terisi" : "kosong"}, Location ID ${envEntry.locationId ? "terisi" : "kosong"}. Secret tidak dicatat.`,
     [{ key: sec.KEYS.auth, expected: claimedAuthRaw }],
   );
   const { state } = await loadAll(kv);
@@ -1153,7 +1205,7 @@ function errorFrom(res: Response, body: ClinicRecord, what: string): Error {
   return new Error(`${what} ditolak Kemenkes (${res.status})${detail ? `: ${detail.slice(0, 500)}` : ""}`);
 }
 async function accessToken(kv: Kv, config: SatusehatConfig, fetchImpl: FetchLike, force = false): Promise<string> {
-  const secret = await sec.readSatusehatSecret(kv);
+  const secret = await sec.readSatusehatSecret(kv, config.environment);
   // Kunci cache terikat sidik secret: rotasi secret membuang
   // token lama dengan sendirinya, tidak menunggu kedaluwarsa.
   const cacheKey = `${config.environment}:${config.clientId}:${cyrb53(secret, 7)}`;
@@ -1256,7 +1308,7 @@ export async function sendSatusehat(
   key: string,
   fetchImpl: FetchLike = fetch,
 ) {
-  await sec.requireBidanSession(kv, token, "mengirim data ke SATUSEHAT");
+  const { authRaw: guardAuthRaw } = await sec.requireBidanSessionGen(kv, token, "mengirim data ke SATUSEHAT");
   const { state, entries, config } = await loadAll(kv);
   const env = config.environment;
   // Penjaga satu isolate per kunjungan+lingkungan; klaim CAS di
@@ -1268,7 +1320,7 @@ export async function sendSatusehat(
   }
   sendingKeys.add(guardKey);
   try {
-    return await sendSatusehatInner(kv, key, fetchImpl, state, entries, config);
+    return await sendSatusehatInner(kv, key, fetchImpl, state, entries, config, guardAuthRaw);
   } finally {
     sendingKeys.delete(guardKey);
   }
@@ -1281,14 +1333,10 @@ async function sendSatusehatInner(
   state: ClinicRecord,
   entries: QueueEntry[],
   config: SatusehatConfig,
+  guardAuthRaw: string,
 ) {
   const env = config.environment;
   const c = findCandidate(state, entries, key, config);
-  // Generasi auth saat kirim mulai: semua pencatatan kirim ini
-  // (klaim, simpan ID resource, finalisasi, audit) terikat padanya
-  // dan pada keberadaan entri antreannya. Reset/ganti PIN di
-  // tengah mengubahnya; pencatatan berhenti, tidak bangkit.
-  const guardAuthRaw = await kv.read(sec.KEYS.auth);
   const fingerprint = fingerprintOf(state, c, config);
   const slice0 = c.entry ? envSlice(c.entry, env) : undefined;
   if (derivedStatus(slice0, config, fingerprint, c.issues) === "sent") {
@@ -1385,6 +1433,7 @@ async function sendSatusehatInner(
     }, guardAuthRaw);
   };
   try {
+    if ((await kv.read(sec.KEYS.auth)) !== guardAuthRaw) throw new SendAborted();
     const ihs = await patientIhs(
       kv, config, fetchImpl,
       s(c.patient?.["nik"]).replace(/[\s.]/g, ""), s(c.patient?.["name"]),
@@ -1439,7 +1488,7 @@ async function sendSatusehatInner(
     return { item: await freshItem(kv, key, config), message: `Terkirim ke ${envLabel(env)} SATUSEHAT.` };
   } catch (err) {
     if (err instanceof SendAborted) throw err;
-    const secretValue = await sec.readSatusehatSecret(kv).catch(() => "");
+    const secretValue = await sec.readSatusehatSecret(kv, env).catch(() => "");
     const lastError = scrubDiagnostics(
       err instanceof Error ? err.message : "Pengiriman gagal tanpa keterangan.",
       [secretValue, s(c.patient?.["nik"]).replace(/[\s.]/g, "")],
@@ -1468,18 +1517,26 @@ async function sendSatusehatInner(
 }
 
 export async function sendSatusehatQueue(kv: Kv, token: string, fetchImpl: FetchLike = fetch) {
-  await sec.requireBidanSession(kv, token, "mengirim antrean SATUSEHAT");
+  await sec.requireBidanSessionGen(kv, token, "mengirim antrean SATUSEHAT");
   // Kandidat lengkap langsung dari sumber, BUKAN status terpotong 300.
   const { state, entries, config } = await loadAll(kv);
-  const keys = candidates(state, entries, config)
+  const allKeys = candidates(state, entries, config)
     .map((c) => itemFor(c, config))
     .filter((x) => x.status === "queued" || x.status === "waiting_credentials" || x.status === "failed")
-    .slice(0, 5) // batas subrequest Workers Free; "changed" tidak ikut
     .map((x) => x.key);
-  let sent = 0, failed = 0, waiting = 0;
-  for (const key of keys) {
+  const keys = allKeys.slice(0, 5); // batas subrequest Workers Free; "changed" tidak ikut
+  let subrequests = 0;
+  const countedFetch: FetchLike = (url, init) => {
+    subrequests += 1;
+    return fetchImpl(url, init);
+  };
+  let attempted = 0, sent = 0, failed = 0, waiting = 0;
+  for (let i = 0; i < keys.length; i++) {
+    if (i > 0 && subrequests >= 32) break;
+    const key = keys[i]!;
+    attempted += 1;
     try {
-      const result = await sendSatusehat(kv, token, key, fetchImpl);
+      const result = await sendSatusehat(kv, token, key, countedFetch);
       if (result.item.status === "sent") sent++;
       else if (result.item.status === "waiting_credentials") waiting++;
       else failed++;
@@ -1488,7 +1545,7 @@ export async function sendSatusehatQueue(kv: Kv, token: string, fetchImpl: Fetch
       failed++; // error per-item: lanjut item berikutnya
     }
   }
-  return { attempted: keys.length, sent, failed, waiting };
+  return { attempted, sent, failed, waiting, remaining: Math.max(0, allKeys.length - attempted) };
 }
 
 // Dipakai uji lokal untuk membentuk kandidat yang sama persis dengan jalur

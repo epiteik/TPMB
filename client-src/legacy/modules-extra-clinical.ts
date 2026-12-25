@@ -60,7 +60,7 @@
                       </td>
                       <td class="text-muted">${esc(t.ref)}</td>
                       <td>
-                        <select class="lab-flag" aria-label="Penanda hasil ${esc(t.name)}" data-flag-for="${esc(t.id)}">
+                        <select class="lab-flag" disabled aria-label="Penanda hasil ${esc(t.name)}" data-flag-for="${esc(t.id)}">
                           <option value="Normal">Normal</option>
                           <option value="Abnormal / Perlu Perhatian">Abnormal / Perlu Perhatian</option>
                         </select>
@@ -108,56 +108,84 @@
 
     if (!patient) return;
 
-    // Auto-deteksi flag normal/abnormal sederhana
+    const computeLabFlag = (tid, val) => {
+      const n = parseFloat(String(val).trim().replace(',', '.'));
+      let abnormal = false;
+      if (tid === 'hb') abnormal = Number.isFinite(n) && n < 11.0;
+      else if (tid === 'gds') abnormal = Number.isFinite(n) && n >= 140;
+      else if (tid === 'protein_urine') abnormal = val !== 'Negatif';
+      else if (tid === 'hbsag' || tid === 'sifilis' || tid === 'hiv') abnormal = val === 'Reaktif';
+      return abnormal ? 'Abnormal / Perlu Perhatian' : 'Normal';
+    };
+
+    // Auto-deteksi flag normal/abnormal sesuai aturan server
     document.querySelectorAll('.lab-input').forEach((inp) => {
-      inp.addEventListener('input', () => {
+      const syncFlag = () => {
         const tid = inp.dataset.testId;
         const val = inp.value.trim();
         const flagSel = document.querySelector(`.lab-flag[data-flag-for="${tid}"]`);
-        if (!flagSel || !val) return;
-        let abnormal = false;
-        if (tid === 'hb') abnormal = parseFloat(val) < 11.0;
-        else if (tid === 'gds') abnormal = parseFloat(val) >= 140;
-        else if (tid === 'protein_urine') abnormal = val !== 'Negatif';
-        else if (tid === 'hbsag' || tid === 'sifilis' || tid === 'hiv') abnormal = val === 'Reaktif';
-        flagSel.value = abnormal ? 'Abnormal / Perlu Perhatian' : 'Normal';
-      });
+        if (!flagSel) return;
+        flagSel.value = val ? computeLabFlag(tid, val) : 'Normal';
+      };
+      inp.addEventListener('input', syncFlag);
+      inp.addEventListener('change', syncFlag);
     });
 
     document.getElementById('form-lab-pmb').addEventListener('submit', (e) => {
       e.preventDefault();
       const date = document.getElementById('lab-date').value;
+      if (!date || date > S.todayISO()) {
+        S.showToast('Tanggal hasil lab wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (patient.dob && date < patient.dob) {
+        S.showToast('Tanggal hasil lab tidak boleh sebelum tanggal lahir pasien.', 'danger');
+        return;
+      }
       const examiner = document.getElementById('lab-examiner').value.trim();
       const notes = document.getElementById('lab-notes').value.trim();
       const inputs = Array.from(document.querySelectorAll('.lab-input'));
       const savedTests = [];
 
-      inputs.forEach((inp) => {
+      for (const inp of inputs) {
         const val = inp.value.trim();
-        if (!val) return;
+        if (!val) continue;
         const tid = inp.dataset.testId;
-        const flagSel = document.querySelector(`.lab-flag[data-flag-for="${tid}"]`);
-        const rec = {
+        const testName = inp.dataset.testName;
+        if (tid === 'hb' || tid === 'gds') {
+          const n = parseFloat(val.replace(',', '.'));
+          const [lo, hi] = tid === 'hb' ? [2, 25] : [10, 1500];
+          if (!Number.isFinite(n) || n < lo || n > hi) {
+            S.showToast(`Hasil tes ${testName} tidak masuk akal (${val} ${inp.dataset.unit || ''}).`, 'danger');
+            return;
+          }
+        }
+        const dup = st.labRecords.some((r) =>
+          r.patientId === patient.id && r.date === date && (r.testId === tid || r.testName === testName));
+        if (dup) {
+          S.showToast(`Hasil lab ${testName} pada tanggal yang sama sudah tercatat untuk pasien ini.`, 'danger');
+          return;
+        }
+        savedTests.push({
           id: S.uid('lab'),
           patientId: patient.id,
           date,
           examiner,
           testId: tid,
-          testName: inp.dataset.testName,
+          testName,
           result: val,
           unit: inp.dataset.unit || '',
           refValue: inp.dataset.ref || '',
-          flag: flagSel ? flagSel.value : 'Normal',
+          flag: computeLabFlag(tid, val),
           notes
-        };
-        st.labRecords.unshift(rec);
-        savedTests.push(rec);
-      });
+        });
+      }
 
       if (savedTests.length === 0) {
         S.showToast('Isi minimal satu hasil tes sebelum menyimpan.', 'danger');
         return;
       }
+      savedTests.forEach((rec) => st.labRecords.unshift(rec));
 
       if (document.getElementById('lab-bill').checked) {
         const labTariff = st.settings.tariffs.find((t) => t.category === 'Lab');
@@ -299,24 +327,138 @@
 
     document.getElementById('form-usg').addEventListener('submit', (e) => {
       e.preventDefault();
+      const usgDate = document.getElementById('usg-date').value;
+      if (!usgDate || usgDate > S.todayISO()) {
+        S.showToast('Tanggal USG wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (patient.dob && usgDate < patient.dob) {
+        S.showToast('Tanggal USG tidak boleh sebelum tanggal lahir pasien.', 'danger');
+        return;
+      }
+      let gaRaw = document.getElementById('usg-ga').value.trim();
+      const gaPlus = gaRaw.match(/^(\d{1,2})\s*\+\s*(\d)$/);
+      if (gaPlus) gaRaw = `${gaPlus[1]} minggu ${gaPlus[2]} hari`;
+      else if (/^\d{1,2}$/.test(gaRaw)) gaRaw = `${gaRaw} minggu`;
+      const gaM = gaRaw.toLowerCase().match(/^(\d{1,2})\s*(?:minggu|mgg)(?:\s*(\d)\s*hari)?$/);
+      if (!gaM) {
+        S.showToast('Usia kehamilan USG wajib ditulis misalnya 28 minggu 3 hari (atau 28+3).', 'danger');
+        return;
+      }
+      const gaWeeks = Number(gaM[1]);
+      const gaExtraDays = Number(gaM[2] || 0);
+      const gaDays = gaWeeks * 7 + gaExtraDays;
+      if (gaWeeks < 3 || gaWeeks > 45 || gaExtraDays > 6) {
+        S.showToast(`Usia kehamilan USG tidak masuk akal (${gaRaw}).`, 'danger');
+        return;
+      }
+      const eddUsg = document.getElementById('usg-edd').value;
+      if (eddUsg) {
+        const dA = Date.parse(`${usgDate}T00:00:00Z`);
+        const dB = Date.parse(`${eddUsg}T00:00:00Z`);
+        if (isNaN(dB) || new Date(dB).toISOString().slice(0, 10) !== eddUsg) {
+          S.showToast('HPL versi USG wajib tanggal yang sah atau dikosongkan.', 'danger');
+          return;
+        }
+        const expectedDays = Math.round((dB - dA) / 86400000) + gaDays;
+        if (Math.abs(expectedDays - 280) > 21) {
+          S.showToast('HPL versi USG tidak cocok dengan usia kehamilan dan tanggal USG-nya.', 'danger');
+          return;
+        }
+      }
+      const parseUsgNum = (val) => {
+        const m = String(val || '').trim().match(/^-?\d+(?:[.,]\d+)?/);
+        return m ? Number(m[0].replace(',', '.')) : null;
+      };
+      const hcVal = document.getElementById('usg-hc').value;
+      const bio = [
+        ['BPD', bpdEl.value, 10, 120, 2.35, 0.4],
+        ['HC', hcVal, 50, 400, 8.7, 0.35],
+        ['AC', acEl.value, 50, 450, 7.6, 0.4],
+        ['FL', flEl.value, 5, 95, 1.6, 0.45]
+      ];
+      for (const [label, raw, lo, hi, perWeek, tol] of bio) {
+        if (!String(raw).trim()) continue;
+        const v = parseUsgNum(raw);
+        if (v === null || v < lo || v > hi) {
+          S.showToast(`Biometri ${label} USG tidak masuk akal (${raw} mm).`, 'danger');
+          return;
+        }
+        if (gaWeeks >= 14 && Math.abs(v / (perWeek * gaWeeks) - 1) > tol) {
+          S.showToast(`Biometri ${label} ${v} mm tidak cocok dengan usia kehamilan ${gaWeeks} minggu.`, 'danger');
+          return;
+        }
+      }
+      const efwRaw = efwEl.value;
+      const efwNum = parseUsgNum(efwRaw);
+      if (String(efwRaw).trim() && (efwNum === null || efwNum < 20 || efwNum > 7000)) {
+        S.showToast(`Taksiran berat janin USG tidak masuk akal (${efwRaw} gram).`, 'danger');
+        return;
+      }
+      const bpdN = parseUsgNum(bpdEl.value);
+      const acN = parseUsgNum(acEl.value);
+      const flN = parseUsgNum(flEl.value);
+      if (efwNum !== null && gaWeeks >= 14) {
+        const anchors = [[14, 93], [20, 300], [28, 1000], [36, 2600], [40, 3400], [45, 4000]];
+        let expEfw = anchors[anchors.length - 1][1];
+        for (let i = 0; i < anchors.length - 1; i++) {
+          const [w1, g1] = anchors[i];
+          const [w2, g2] = anchors[i + 1];
+          if (gaWeeks >= w1 && gaWeeks <= w2) {
+            expEfw = Math.exp(Math.log(g1) + (Math.log(g2) - Math.log(g1)) * (gaWeeks - w1) / (w2 - w1));
+            break;
+          }
+        }
+        if (efwNum / expEfw < 0.3 || efwNum / expEfw > 3) {
+          S.showToast(`Taksiran berat janin ${efwNum} gram tidak masuk akal untuk usia kehamilan ${gaWeeks} minggu.`, 'danger');
+          return;
+        }
+      }
+      if (efwNum !== null && bpdN && acN && flN) {
+        const log10Efw = 1.335 - 0.0034 * (acN / 10) * (flN / 10) + 0.0316 * (bpdN / 10) + 0.0457 * (acN / 10) + 0.1623 * (flN / 10);
+        const hadlock = Math.pow(10, log10Efw);
+        if (efwNum / hadlock < 0.75 || efwNum / hadlock > 1.33) {
+          S.showToast(`Taksiran berat janin ${efwNum} gram meleset jauh dari biometri (sekitar ${Math.round(hadlock)} gram).`, 'danger');
+          return;
+        }
+      }
+      const djjRaw = document.getElementById('usg-djj').value;
+      const djjNum = parseUsgNum(djjRaw);
+      if (String(djjRaw).trim() && (djjNum === null || djjNum < 50 || djjNum > 240)) {
+        S.showToast(`DJJ USG tidak masuk akal (${djjRaw} x/menit).`, 'danger');
+        return;
+      }
+      const sdpRaw = document.getElementById('usg-sdp').value.trim();
+      const sdpNum = parseUsgNum(sdpRaw);
+      if (sdpRaw && sdpNum !== null && (sdpNum < 0 || sdpNum > 20)) {
+        S.showToast(`Cairan ketuban SDP USG tidak masuk akal (${sdpRaw}).`, 'danger');
+        return;
+      }
+      const conc = document.getElementById('usg-conc').value.trim();
+      if (!conc) { S.showToast('Kesimpulan USG wajib diisi.', 'danger'); return; }
+      const normGa = gaRaw.toLowerCase();
+      if (st.usgRecords.some((r) => r.patientId === patient.id && r.date === usgDate && String(r.gaUsg || '').trim().toLowerCase() === normGa && String(r.efw || '') === String(efwRaw || ''))) {
+        S.showToast('Catatan USG pasien, tanggal, usia kehamilan, dan taksiran berat yang sama sudah tercatat.', 'danger');
+        return;
+      }
       const rec = {
         id: S.uid('usg'),
         patientId: patient.id,
-        date: document.getElementById('usg-date').value,
+        date: usgDate,
         examiner: document.getElementById('usg-examiner').value.trim(),
         fetusCount: document.getElementById('usg-fetus').value,
         presentation: document.getElementById('usg-pres').value,
         bpd: bpdEl.value,
-        hc: document.getElementById('usg-hc').value,
+        hc: hcVal,
         ac: acEl.value,
         fl: flEl.value,
-        efw: efwEl.value,
-        gaUsg: document.getElementById('usg-ga').value.trim(),
-        eddUsg: document.getElementById('usg-edd').value,
+        efw: efwRaw,
+        gaUsg: gaRaw,
+        eddUsg,
         placenta: document.getElementById('usg-placenta').value,
-        sdp: document.getElementById('usg-sdp').value.trim(),
-        djj: document.getElementById('usg-djj').value,
-        conclusion: document.getElementById('usg-conc').value.trim()
+        sdp: sdpRaw,
+        djj: djjRaw,
+        conclusion: conc
       };
       st.usgRecords.unshift(rec);
 
@@ -502,17 +644,82 @@
 
     if (!patient) return;
 
+    const ivaResEl = document.getElementById('iva-res');
+    const ivaCryoEl = document.getElementById('iva-cryo');
+    const ivaActEl = document.getElementById('iva-action');
+    const syncIvaOptions = () => {
+      const r = ivaResEl.value;
+      if (r === 'Negatif') {
+        ivaCryoEl.value = 'Tidak Perlu (Negatif)';
+        ivaActEl.value = 'Edukasi & Kontrol Ulang 1-5 Tahun';
+      } else if (r === 'Positif') {
+        if (ivaCryoEl.value === 'Tidak Perlu (Negatif)') ivaCryoEl.value = 'Layak Krioterapi';
+        if (ivaCryoEl.value === 'Layak Krioterapi') {
+          if (!['Dilakukan Krioterapi', 'Rujuk ke FKRTL / Dokter SpOG'].includes(ivaActEl.value)) {
+            ivaActEl.value = 'Dilakukan Krioterapi';
+          }
+        } else {
+          ivaActEl.value = 'Rujuk ke FKRTL / Dokter SpOG';
+        }
+      } else if (r === 'Radang / Servisitis') {
+        ivaCryoEl.value = 'Tidak Perlu (Negatif)';
+        if (!['Terapi Radang / Antibiotik', 'Rujuk ke FKRTL / Dokter SpOG'].includes(ivaActEl.value)) {
+          ivaActEl.value = 'Terapi Radang / Antibiotik';
+        }
+      } else {
+        ivaCryoEl.value = 'Tidak Layak (Lesi >75% / Masuk Kanalis)';
+        ivaActEl.value = 'Rujuk ke FKRTL / Dokter SpOG';
+      }
+    };
+    ivaResEl.addEventListener('change', syncIvaOptions);
+    ivaCryoEl.addEventListener('change', syncIvaOptions);
+
     document.getElementById('form-iva').addEventListener('submit', (e) => {
       e.preventDefault();
+      const ivaDate = document.getElementById('iva-date').value;
+      if (!ivaDate || ivaDate > S.todayISO()) {
+        S.showToast('Tanggal IVA wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (patient.dob && ivaDate < patient.dob) {
+        S.showToast('Tanggal IVA tidak boleh sebelum tanggal lahir pasien.', 'danger');
+        return;
+      }
+      const result = ivaResEl.value;
+      const lesion = document.getElementById('iva-lesion').value.trim();
+      const cryo = ivaCryoEl.value;
+      const action = ivaActEl.value;
+      const cocok =
+        result === 'Negatif'
+          ? cryo === 'Tidak Perlu (Negatif)' && action === 'Edukasi & Kontrol Ulang 1-5 Tahun'
+          : result === 'Positif'
+            ? (cryo === 'Layak Krioterapi'
+              ? ['Dilakukan Krioterapi', 'Rujuk ke FKRTL / Dokter SpOG'].includes(action)
+              : cryo === 'Tidak Layak (Lesi >75% / Masuk Kanalis)' && action === 'Rujuk ke FKRTL / Dokter SpOG')
+            : result === 'Radang / Servisitis'
+              ? ['Terapi Radang / Antibiotik', 'Rujuk ke FKRTL / Dokter SpOG'].includes(action)
+              : action === 'Rujuk ke FKRTL / Dokter SpOG';
+      if (!cocok) {
+        S.showToast(`Tindakan dan kelayakan krioterapi tidak cocok dengan hasil IVA ${result}.`, 'danger');
+        return;
+      }
+      if (result === 'Positif' && !lesion) {
+        S.showToast('Detail lesi wajib diisi bila hasil IVA Positif.', 'danger');
+        return;
+      }
+      if (st.ivaRecords.some((r) => r.patientId === patient.id && r.date === ivaDate && r.result === result)) {
+        S.showToast('Hasil IVA pasien, tanggal, dan hasil yang sama sudah tercatat.', 'danger');
+        return;
+      }
       const rec = {
         id: S.uid('iva'),
         patientId: patient.id,
-        date: document.getElementById('iva-date').value,
+        date: ivaDate,
         ssk: document.getElementById('iva-ssk').value,
-        result: document.getElementById('iva-res').value,
-        lesion: document.getElementById('iva-lesion').value.trim(),
-        cryoEligibility: document.getElementById('iva-cryo').value,
-        action: document.getElementById('iva-action').value,
+        result,
+        lesion,
+        cryoEligibility: cryo,
+        action,
         notes: document.getElementById('iva-notes').value.trim()
       };
       st.ivaRecords.unshift(rec);
@@ -522,16 +729,53 @@
       A.renderCurrent();
     });
 
+    const sadResEl = document.getElementById('sad-res');
+    const sadPlanEl = document.getElementById('sad-plan');
+    const SAD_DEFAULT_PLAN = 'Kontrol rutin & SADARI bulanan';
+    sadResEl.addEventListener('change', () => {
+      if (!sadResEl.value.startsWith('Normal') && sadPlanEl.value.trim().toLowerCase() === SAD_DEFAULT_PLAN.toLowerCase()) {
+        sadPlanEl.value = '';
+      } else if (sadResEl.value.startsWith('Normal') && !sadPlanEl.value.trim()) {
+        sadPlanEl.value = SAD_DEFAULT_PLAN;
+      }
+    });
+
     document.getElementById('form-sadanis').addEventListener('submit', (e) => {
       e.preventDefault();
+      const sadDate = document.getElementById('sad-date').value;
+      if (!sadDate || sadDate > S.todayISO()) {
+        S.showToast('Tanggal SADANIS wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (patient.dob && sadDate < patient.dob) {
+        S.showToast('Tanggal SADANIS tidak boleh sebelum tanggal lahir pasien.', 'danger');
+        return;
+      }
+      const result = sadResEl.value;
+      const finding = document.getElementById('sad-finding').value.trim();
+      const plan = sadPlanEl.value.trim();
+      if (!result.startsWith('Normal')) {
+        if (!finding) {
+          S.showToast('Temuan detail wajib diisi bila hasil SADANIS tidak normal.', 'danger');
+          return;
+        }
+        if (!plan || plan.toLowerCase() === SAD_DEFAULT_PLAN.toLowerCase()) {
+          S.showToast('Tindak lanjut SADANIS tidak normal wajib ditulis khusus (rujukan/kontrol ulang).', 'danger');
+          return;
+        }
+      }
+      if (st.sadanisRecords.some((r) => r.patientId === patient.id && r.date === sadDate && r.result === result)) {
+        S.showToast('Hasil SADANIS pasien, tanggal, dan hasil yang sama sudah tercatat.', 'danger');
+        return;
+      }
       const rec = {
         id: S.uid('sad'),
         patientId: patient.id,
-        date: document.getElementById('sad-date').value,
-        result: document.getElementById('sad-res').value,
-        finding: document.getElementById('sad-finding').value.trim(),
+        date: sadDate,
+        result,
+        finding,
         sadariEducated: document.getElementById('sad-sadari').checked,
-        plan: document.getElementById('sad-plan').value.trim()
+        plan
       };
       st.sadanisRecords.unshift(rec);
       S.addAuditLog('IVA & SADANIS', 'Tambah SADANIS', `${patient.name}: SADANIS ${rec.result}`);
@@ -574,7 +818,7 @@
               <div class="form-group"><label for="wl-price">Tarif Layanan (Rp) *</label><input type="number" id="wl-price" required min="0" placeholder="-" value="${serviceOptions[0]?.price || ''}" /></div>
             </div>
             <div class="grid-3">
-              <div class="form-group"><label for="wl-dur">Durasi (menit)</label><input type="number" id="wl-dur" min="1" required value="" placeholder="-" /></div>
+              <div class="form-group"><label for="wl-dur">Durasi (menit)</label><input type="number" id="wl-dur" min="5" max="480" required value="" placeholder="-" /></div>
               <div class="form-group"><label for="wl-therapist">Terapis / Bidan</label><input type="text" id="wl-therapist" value="${esc(st.settings.bidanName || st.settings.assistantName || 'Bidan Praktik')}" /></div>
               <div class="form-group"><label for="wl-notes">Kondisi &amp; Respons Klien</label><input type="text" id="wl-notes" placeholder="Misal: Bayi tenang/nyaman, ASI lancar..." /></div>
             </div>
@@ -625,19 +869,78 @@
 
     document.getElementById('form-wellness').addEventListener('submit', (e) => {
       e.preventDefault();
-      const badWl = (!priceEl.value.trim() ? 'Harga layanan wajib diisi.' : '')
-        || (!(Number(document.getElementById('wl-dur').value) >= 1) ? 'Durasi wajib diisi, minimal 1 menit.' : '')
-        || S.validateQtyPrice({ price: Number(priceEl.value), priceLabel: 'Harga layanan' });
-      if (badWl) { S.showToast(badWl, 'danger'); return; }
+      const wlDate = document.getElementById('wl-date').value;
+      const wlSvc = svcSel.value;
+      const wlLoc = document.getElementById('wl-loc').value;
+      const wlDurRaw = document.getElementById('wl-dur').value.trim();
+      const wlDur = Number(wlDurRaw);
+      const wlPrice = Number(priceEl.value);
+      const wlTherapist = document.getElementById('wl-therapist').value.trim();
+      const opt = svcSel.selectedOptions[0];
+      const listPrice = opt && opt.dataset.price !== undefined ? Number(opt.dataset.price) : NaN;
+      if (!wlDate || wlDate > S.todayISO()) {
+        S.showToast('Tanggal sesi wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (patient.dob && wlDate < patient.dob) {
+        S.showToast('Tanggal sesi tidak boleh sebelum tanggal lahir pasien.', 'danger');
+        return;
+      }
+      if (!priceEl.value.trim()) { S.showToast('Harga layanan wajib diisi.', 'danger'); return; }
+      const badPrice = S.validateQtyPrice({ price: wlPrice, priceLabel: 'Harga layanan' });
+      if (badPrice) { S.showToast(badPrice, 'danger'); return; }
+      if (Number.isFinite(listPrice) && wlPrice > listPrice) {
+        S.showToast(`Tarif ${wlSvc} tidak boleh di atas tarif daftar (${S.formatRupiah(listPrice)}).`, 'danger');
+        return;
+      }
+      if (!wlDurRaw || !Number.isInteger(wlDur) || wlDur < 5) {
+        S.showToast('Durasi wajib diisi, minimal 5 menit.', 'danger');
+        return;
+      }
+      if (wlDur > 480) {
+        S.showToast('Durasi sesi maksimal 480 menit.', 'danger');
+        return;
+      }
+      if (!wlTherapist) {
+        S.showToast('Terapis/bidan sesi wajib diisi.', 'danger');
+        return;
+      }
+      if (wlLoc.startsWith('Home Care') && !String(patient.address || '').trim()) {
+        S.showToast('Kunjungan rumah wajib alamat pasien tercatat. Isi alamat di Data Pasien dulu.', 'danger');
+        return;
+      }
+      if (patient.dob) {
+        const dDob = Date.parse(`${patient.dob}T00:00:00Z`);
+        const dWl = Date.parse(`${wlDate}T00:00:00Z`);
+        if (!isNaN(dDob) && !isNaN(dWl)) {
+          const ageDays = Math.round((dWl - dDob) / 86400000);
+          const babyService = !/home care/i.test(wlSvc) && /bayi|baby/i.test(wlSvc);
+          if (babyService && ageDays >= 10 * 365) {
+            S.showToast(`${wlSvc} untuk bayi/anak di bawah 10 tahun. Periksa pasien atau layanannya.`, 'danger');
+            return;
+          }
+          if (/laktasi/i.test(wlSvc) && ageDays < 10 * 365) {
+            S.showToast('Pijat laktasi untuk ibu, bukan bayi/anak di bawah 10 tahun.', 'danger');
+            return;
+          }
+        }
+      }
+      if (st.wellnessRecords.some((r) =>
+        r.patientId === patient.id && r.date === wlDate &&
+        String(r.serviceName || '').trim().toLowerCase() === wlSvc.trim().toLowerCase() &&
+        String(r.location || '').trim().toLowerCase() === wlLoc.trim().toLowerCase())) {
+        S.showToast('Sesi Baby Spa/Home Care pasien, tanggal, layanan, dan lokasi yang sama sudah tercatat.', 'danger');
+        return;
+      }
       const rec = {
         id: S.uid('wl'),
         patientId: patient.id,
-        date: document.getElementById('wl-date').value,
-        serviceName: svcSel.value,
-        location: document.getElementById('wl-loc').value,
-        price: Number(priceEl.value || 0),
-        duration: Number(document.getElementById('wl-dur').value),
-        therapist: document.getElementById('wl-therapist').value.trim(),
+        date: wlDate,
+        serviceName: wlSvc,
+        location: wlLoc,
+        price: wlPrice,
+        duration: wlDur,
+        therapist: wlTherapist,
         notes: document.getElementById('wl-notes').value.trim()
       };
       st.wellnessRecords.unshift(rec);

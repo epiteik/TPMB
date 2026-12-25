@@ -28,7 +28,7 @@ describe("strip dummy", () => {
 
   test("kosong wajib ditolak, tidak jadi dummy/0 diam-diam", () => {
     for (const msg of ["Nominal klaim wajib diisi.", "Harga jual wajib diisi.", "Tarif wajib diisi.",
-      "Harga jual default wajib diisi.", "Harga layanan wajib diisi.", "Durasi wajib diisi, minimal 1 menit."]) {
+      "Harga jual default wajib diisi.", "Harga layanan wajib diisi.", "Durasi wajib diisi, minimal 5 menit."]) {
       expect(all).toContain(msg);
     }
     expect(all).not.toContain("b-min').value || 5");

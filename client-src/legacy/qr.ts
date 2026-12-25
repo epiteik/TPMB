@@ -421,7 +421,7 @@ window.TPMB_QR = (function () {
     // BCH(15,5) + XOR 101010000010010 -> precomputed for (L, mask 0) = 0x77C4 (111011111000100)
     const fmt = 0x77c4;
     for (let i = 0; i < 15; i++) {
-      const bit = (fmt >> i) & 1;
+      const bit = (fmt >> (14 - i)) & 1;
       // Copy 1 (top-left)
       if (i < 6) setMod(8, i, bit, true);
       else if (i < 8) setMod(8, i + 1, bit, true);

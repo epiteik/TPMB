@@ -215,7 +215,7 @@ window.TPMB_STORE = (function () {
       maxSeq(state.patients.map((x) => x.noRM), /^RM-\d{4}-(\d+)$/)
     ) + 1;
     c.noRM = seq;
-    const year = new Date().getFullYear();
+    const year = todayISO().slice(0, 4);
     return `RM-${year}-${String(seq).padStart(4, '0')}`;
   }
 
@@ -282,13 +282,27 @@ window.TPMB_STORE = (function () {
     return '';
   }
 
+  function parseCalendarDate(raw) {
+    const s = String(raw || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    const d = new Date(s + 'T00:00:00Z');
+    if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return null;
+    return [Number(s.slice(0, 4)), Number(s.slice(5, 7)), Number(s.slice(8, 10))];
+  }
+
   function formatDateID(dateStr) {
     if (!dateStr) return '-';
-    const d = new Date(dateStr);
+    const s = String(dateStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const d = new Date(s + 'T00:00:00Z');
+      if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return '-';
+      return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    }
+    const d = new Date(s);
     // Tanggal yang tidak bisa dibaca tidak dikembalikan apa adanya: nilai
     // state itu tampil di innerHTML di banyak tabel.
     if (isNaN(d.getTime())) return '-';
-    return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+    return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Makassar' });
   }
 
   function formatRupiah(num) {
@@ -298,19 +312,25 @@ window.TPMB_STORE = (function () {
 
   function calcAgeYears(dob) {
     if (!dob) return '';
-    const b = new Date(dob);
-    if (isNaN(b.getTime())) return '';
-    const diff = Date.now() - b.getTime();
-    return Math.max(0, Math.floor(diff / (365.25 * 24 * 3600 * 1000)));
+    const cal = parseCalendarDate(dob);
+    const cur = parseCalendarDate(todayISO());
+    if (!cal || !cur) return '';
+    const [by, bm, bd] = cal;
+    const [ty, tm, td] = cur;
+    let years = ty - by;
+    if (tm < bm || (tm === bm && td < bd)) years--;
+    return Math.max(0, years);
   }
 
   function calcAgeMonths(dob) {
     if (!dob) return 0;
-    const b = new Date(dob);
-    if (isNaN(b.getTime())) return 0;
-    const now = new Date();
-    let months = (now.getFullYear() - b.getFullYear()) * 12 + (now.getMonth() - b.getMonth());
-    if (now.getDate() < b.getDate()) months--;
+    const cal = parseCalendarDate(dob);
+    const cur = parseCalendarDate(todayISO());
+    if (!cal || !cur) return 0;
+    const [by, bm, bd] = cal;
+    const [ty, tm, td] = cur;
+    let months = (ty - by) * 12 + (tm - bm);
+    if (td < bd) months--;
     return Math.max(0, months);
   }
 

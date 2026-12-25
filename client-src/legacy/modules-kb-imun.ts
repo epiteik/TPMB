@@ -237,10 +237,20 @@
 
   // ==================== 6. IMUNISASI, COLD CHAIN, KIPI, STUNTING & KPSP ====================
   let selectedVaccines = [];
+  let selectedVaccinesPatientId = '';
+  if (A.onPatientChange) {
+    A.onPatientChange(() => {
+      selectedVaccines = [];
+    });
+  }
 
   A.registerModule('imunisasi', (el) => {
     const st = S.getState();
     const pid = A.getSelectedPatientId();
+    if (pid !== selectedVaccinesPatientId) {
+      selectedVaccines = [];
+      selectedVaccinesPatientId = pid;
+    }
     const patient = S.getPatient(pid);
     // Hanya batch vaksin yang masih berlaku yang ditawarkan; yang
     // kedaluwarsa tidak boleh terlihat seperti pilihan yang wajar.

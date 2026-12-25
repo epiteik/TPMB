@@ -4,6 +4,7 @@
 (function () {
   const A = window.TPMB_APP;
   const S = window.TPMB_STORE;
+  const REF = window.TPMB_REF;
   const esc = A.escapeHtml;
   const I = window.__TPMB_ICON__ || (() => '');
 
@@ -127,7 +128,7 @@
               <option value="Tes Kehamilan (Plano)">Tes Kehamilan (Plano)</option>
             </select>
           </div>
-          <div class="form-group"><label for="ql-res">Hasil *</label><input type="text" id="ql-res" required placeholder="-" /></div>
+          <div class="form-group" id="ql-res-wrap"><label for="ql-res">Hasil *</label><input type="text" id="ql-res" required placeholder="-" /></div>
           <div class="form-group"><button type="submit" class="btn btn-secondary">+ Simpan Hasil Lab</button></div>
         </form>
       </div>
@@ -138,27 +139,68 @@
       A.renderCurrent();
     });
 
+    const qlTestEl = document.getElementById('ql-test');
+    const qlResWrap = document.getElementById('ql-res-wrap');
+    const getLabDef = (name) => (REF.LAB_TESTS || []).find((t) => t.name === name);
+    const syncQuickLabInput = () => {
+      const def = getLabDef(qlTestEl.value);
+      if (def && def.type === 'select' && Array.isArray(def.options)) {
+        qlResWrap.innerHTML = `<label for="ql-res">Hasil *</label><select id="ql-res" required><option value="">-- Pilih hasil --</option>${def.options.map((opt) => `<option value="${esc(opt)}">${esc(opt)}</option>`).join('')}</select>`;
+      } else {
+        qlResWrap.innerHTML = `<label for="ql-res">Hasil *</label><input type="text" id="ql-res" required placeholder="-" />`;
+      }
+    };
+    qlTestEl.addEventListener('change', syncQuickLabInput);
+    syncQuickLabInput();
+
     document.getElementById('form-lab-quick').addEventListener('submit', (e) => {
       e.preventDefault();
-      const qlTest = document.getElementById('ql-test').value;
-      const qlRes = document.getElementById('ql-res').value.trim();
+      const qlPatId = document.getElementById('ql-pat').value;
+      const qlPat = S.getPatient(qlPatId);
+      const qlDate = document.getElementById('ql-date').value;
+      const qlTest = qlTestEl.value;
+      const def = getLabDef(qlTest);
+      const qlResEl = document.getElementById('ql-res');
+      const qlRes = qlResEl ? qlResEl.value.trim() : '';
+      if (!qlPat) { S.showToast('Pilih pasien terlebih dahulu.', 'danger'); return; }
+      if (!qlDate || qlDate > S.todayISO()) { S.showToast('Tanggal hasil lab wajib sah dan tidak di masa depan.', 'danger'); return; }
+      if (qlPat.dob && qlDate < qlPat.dob) { S.showToast('Tanggal hasil lab tidak boleh sebelum tanggal lahir pasien.', 'danger'); return; }
+      if (!qlRes) { S.showToast('Hasil tes wajib diisi.', 'danger'); return; }
+      const qlNum = parseFloat(qlRes.replace(',', '.'));
+      if (def && def.id === 'hb' && (!Number.isFinite(qlNum) || qlNum < 2 || qlNum > 25)) {
+        S.showToast('Hasil Hemoglobin (Hb) tidak masuk akal (2–25 g/dL).', 'danger');
+        return;
+      }
+      if (def && def.id === 'gds' && (!Number.isFinite(qlNum) || qlNum < 10 || qlNum > 1500)) {
+        S.showToast('Hasil GDS tidak masuk akal (10–1500 mg/dL).', 'danger');
+        return;
+      }
+      const dup = st.labRecords.some((r) =>
+        r.patientId === qlPatId && r.date === qlDate &&
+        ((def && r.testId === def.id) || r.testName === qlTest));
+      if (dup) {
+        S.showToast('Hasil lab pasien, tes, dan tanggal yang sama sudah tercatat.', 'danger');
+        return;
+      }
       // Penanda sama aturan deteksi otomatis layar Lab PMB, supaya
       // hasil abnormal tidak tercatat Normal.
-      const qlNum = parseFloat(qlRes.replace(',', '.'));
       const qlAbnormal =
         (qlTest === 'Hemoglobin (Hb)' && qlNum < 11.0) ||
         (qlTest === 'Gula Darah Sewaktu (GDS)' && qlNum >= 140) ||
-        (qlTest === 'Protein Urine' && !qlRes.startsWith('Negatif')) ||
-        (['HBsAg', 'Sifilis', 'HIV'].includes(qlTest) && qlRes.startsWith('Reaktif'));
+        (qlTest === 'Protein Urine' && qlRes !== 'Negatif') ||
+        (['HBsAg', 'Sifilis', 'HIV'].includes(qlTest) && qlRes === 'Reaktif');
       st.labRecords.unshift({
         id: S.uid('lab'),
-        patientId: document.getElementById('ql-pat').value,
-        date: document.getElementById('ql-date').value,
+        patientId: qlPatId,
+        date: qlDate,
+        testId: def ? def.id : '',
         testName: qlTest,
         result: qlRes,
+        unit: def ? (def.unit || '') : '',
+        refValue: def ? (def.ref || '') : '',
         flag: qlAbnormal ? 'Abnormal / Perlu Perhatian' : 'Normal'
       });
-      S.addAuditLog('Lab PMB', 'Tambah Cepat', `${document.getElementById('ql-test').value}: ${document.getElementById('ql-res').value.trim()}`);
+      S.addAuditLog('Lab PMB', 'Tambah Cepat', `${qlTest}: ${qlRes}`);
       S.saveState();
       S.showToast('Hasil Lab PMB dicatat.', 'success');
       A.renderCurrent();

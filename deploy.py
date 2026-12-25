@@ -211,6 +211,8 @@ def build_first_chunk_code(manifest, lock_data):
   const deployId = {json.dumps(deploy_id)};
   const lockData = {json.dumps(lock_data)};
   const now = Math.floor(Date.now()/1000);
+  await q('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)');
+  await q('CREATE TABLE IF NOT EXISTS deploy_chunks (idx INTEGER, data TEXT)');
   const locks = (await q('SELECT data FROM deploy_chunks WHERE idx=-1')).result[0].results;
   for (const row of locks) {{
     const exp = Number(String(row.data).split(':').pop());

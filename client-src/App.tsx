@@ -56,6 +56,7 @@ declare global {
     __TPMB_ICON__?: (name: string, extra?: string) => string;
     __TPMB_SET_SATUSEHAT_SECRET__?: (
       secret: string,
+      environment?: "sandbox" | "production",
     ) => Promise<{ secretSet: boolean; masked: string }>;
     /** Peran dari sesi server; "" pada halaman publik tanpa login. */
     __TPMB_ROLE__?: string;
@@ -189,6 +190,7 @@ type Bootstrap = {
   hasBidan: boolean;
   hasAsisten: boolean;
   hasRecovery: boolean;
+  setupTokenRequired?: boolean;
   practiceName: string;
   bidanName: string;
 };
@@ -214,6 +216,7 @@ function readCachedBootstrap(): Bootstrap | null {
       hasBidan: Boolean(info.hasBidan),
       hasAsisten: Boolean(info.hasAsisten),
       hasRecovery: Boolean(info.hasRecovery),
+      setupTokenRequired: Boolean(info.setupTokenRequired),
       practiceName: typeof info.practiceName === "string" ? info.practiceName : "",
       bidanName: typeof info.bidanName === "string" ? info.bidanName : "",
     };
@@ -334,6 +337,7 @@ function AuthScreen({
   );
   const [pin, setPin] = useState("");
   const [pinAgain, setPinAgain] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -350,14 +354,18 @@ function AuthScreen({
     e.preventDefault();
     setError("");
     setNotice("");
+    if (setup && info.setupTokenRequired && !setupToken.trim()) {
+      setError("Token penyiapan awal wajib diisi.");
+      return;
+    }
     if ((setup || mode === "recovery") && pin !== pinAgain) {
       setError("PIN dan ulangannya tidak sama.");
       return;
     }
     // PIN baru diperiksa bentuknya sebelum kode pemulihan dipakai,
     // supaya kode sekali pakai tidak hangus untuk PIN yang ditolak.
-    if (mode === "recovery" && (pin.trim().length < 4 || pin.trim().length > 64)) {
-      setError("PIN minimal 4 karakter dan maksimal 64 karakter.");
+    if ((setup || mode === "recovery") && (pin.trim().length < 6 || pin.trim().length > 64)) {
+      setError("PIN minimal 6 karakter dan maksimal 64 karakter.");
       return;
     }
     setBusy(true);
@@ -384,7 +392,7 @@ function AuthScreen({
         return;
       }
       const res = setup
-        ? await api.setupFirstPin({ pin })
+        ? await api.setupFirstPin(info.setupTokenRequired ? { pin, setupToken } : { pin })
         : await api.login({ role, pin });
       onSession(res.token);
     } catch (err) {
@@ -438,6 +446,19 @@ function AuthScreen({
               </select>
             </div>
           )}
+          {setup && info.setupTokenRequired && (
+            <div className="form-group">
+              <label htmlFor="setup-token">Token Penyiapan Awal</label>
+              <input
+                type="password"
+                id="setup-token"
+                autoComplete="off"
+                placeholder="Masukkan token penyiapan..."
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+              />
+            </div>
+          )}
           {mode === "recovery" && !setup && (
             <div className="form-group">
               <label htmlFor="recovery-code">Kode Pemulihan</label>
@@ -454,7 +475,7 @@ function AuthScreen({
           )}
           <div className="form-group">
             <label htmlFor="unlock-pin">
-              {setup ? "PIN Bidan Baru (minimal 4 karakter)" : mode === "recovery" ? "PIN Bidan Baru" : "PIN Akses"}
+              {setup || mode === "recovery" ? "PIN Bidan Baru (minimal 6 karakter)" : "PIN Akses"}
             </label>
             <input
               type="password"
@@ -776,6 +797,7 @@ export function App() {
       role: "bidan" | "asisten";
     }) => {
       let cache: string | null = initial.stateJson ? initial.stateJson : null;
+      let lastConfirmedJson: string | null = cache;
       let version = initial.version;
       // Sidik isi yang dimuat layar ini; tiap simpan menyebutnya
       // supaya simpan bersamaan dari layar lain tidak tertimpa.
@@ -815,6 +837,7 @@ export function App() {
               });
               version = res.version;
               if (typeof res.stateHash === "string") stateHash = res.stateHash;
+              lastConfirmedJson = snapshot;
               failed = false;
               setSaveConflict(false);
               setSaveMessage("");
@@ -829,14 +852,37 @@ export function App() {
                 );
               }
             } catch (err) {
-              // State terbaru tetap dipegang. Pesan server ditampilkan apa
-              // adanya: konflik versi, penolakan peran, dan kegagalan
-              // koneksi tidak boleh terlihat sama.
-              pendingJson = pendingJson ?? snapshot;
-              failed = true;
+              // State terbaru tetap dipegang kecuali penolakan validasi 400:
+              // untuk 400 (bukan sesi/batas laju), gulir balik ke state terkonfirmasi
+              // terakhir agar layar tidak terus terjebak mengirim snapshot rusak.
               const message = err instanceof Error ? err.message : "";
               const errCode = (err as { code?: string; status?: number } | null)?.code;
               const errStatus = (err as { code?: string; status?: number } | null)?.status;
+              const isValidationReject =
+                errStatus === 400 &&
+                !message.includes("Sesi tidak berlaku") &&
+                !message.includes("Terlalu banyak");
+              if (isValidationReject && lastConfirmedJson !== null) {
+                cache = lastConfirmedJson;
+                pendingJson = null;
+                failed = false;
+                setSaveConflict(false);
+                setSaveMessage(message);
+                queuedSuccessToasts = [];
+                setBannerDismissed(false);
+                inFlight = null;
+                publish();
+                const w = window as unknown as {
+                  TPMB_STORE?: { showToast?: (m: string, t?: string) => void; reloadFromStorage?: () => void };
+                  TPMB_APP?: { renderCurrent?: () => void };
+                };
+                w.TPMB_STORE?.showToast?.(message || "Perubahan ditolak karena data tidak valid.", "danger");
+                w.TPMB_STORE?.reloadFromStorage?.();
+                w.TPMB_APP?.renderCurrent?.();
+                return false;
+              }
+              pendingJson = pendingJson ?? snapshot;
+              failed = true;
               setSaveConflict(
                 errCode === "KONFLIK_VERSI" || errStatus === 409 || message.includes("KONFLIK_VERSI"),
               );
@@ -893,8 +939,15 @@ export function App() {
       };
       // Semua tindakan sensitif melewati aksi server yang memeriksa sesi
       // dan peran di sana. Klien tidak pernah menyebut perannya sendiri.
-      window.__TPMB_SET_SATUSEHAT_SECRET__ = async (secret: string) => {
-        const res = await api.setSatusehatSecret({ token, secret });
+      window.__TPMB_SET_SATUSEHAT_SECRET__ = async (
+        secret: string,
+        environment?: "sandbox" | "production",
+      ) => {
+        const res = await api.setSatusehatSecret({
+          token,
+          secret,
+          ...(environment ? { environment } : {}),
+        });
         return { secretSet: res.secretSet, masked: res.masked };
       };
       window.__TPMB_SATUSEHAT__ = {

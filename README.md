@@ -40,12 +40,18 @@ python3 test/deploy-integrity.test.py
 1. Buat database D1: `wrangler d1 create tpmb-bidan`
 2. Isi `database_id` di `wrangler.toml` dengan ID dari langkah 1.
    Ganti `name` Worker bila mau.
-3. `bun run build` lalu `wrangler deploy` (main menunjuk
+3. Buat tabel D1: `wrangler d1 execute tpmb-bidan --remote --file=schema.sql`
+   (Worker juga otomatis membuat tabel `settings` saat pertama kali
+   menerima `no such table: settings`, tetapi menjalankan `schema.sql`
+   memastikan tabel `settings` dan `deploy_chunks` siap sejak awal).
+4. `bun run build` lalu `wrangler deploy` (main menunjuk
    `src/worker.ts`; aset tertanam saat build).
-4. Buka alamat Worker, buat PIN Bidan dan Asisten, isi identitas
+5. Buka alamat Worker, buat PIN Bidan dan Asisten, isi identitas
    praktik (nama, SIPB, alamat, jadwal) di Pengaturan Praktik.
-5. Opsional: pasang Workers Secret `SATUSEHAT_SECRET_KEY` (kunci acak
+6. Opsional: pasang Workers Secret `SATUSEHAT_SECRET_KEY` (kunci acak
    panjang) sebelum mengisi kredensial SATUSEHAT di menu Bridging.
+   Opsional: pasang Workers Secret `SETUP_TOKEN` bila ingin mengunci
+   penyiapan PIN pertama pada deploy publik baru.
 
 `deploy.py` adalah jalur deploy lanjutan (hash integritas, kunci
 deploy, preview mati, secret tidak terhapus). Ia membaca

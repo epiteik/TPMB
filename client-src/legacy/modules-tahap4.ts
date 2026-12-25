@@ -449,8 +449,8 @@ window.TPMB_TAHAP4 = (function () {
       dlBtn.addEventListener('click', () => {
         S.downloadCSV(
           'Template_Impor_Pasien_TPMB.csv',
-          ['Nama', 'NIK', 'TanggalLahir', 'Alamat', 'NoHP', 'GolonganDarah'],
-          [['Contoh Samaran', '0000000000000000', '1995-01-10', 'Alamat Contoh Samaran', '080000000000', 'O']]
+          ['Nama', 'NIK', 'TanggalLahir', 'JenisKelamin', 'Alamat', 'NoHP', 'GolonganDarah'],
+          [['Contoh Samaran', '0000000000000000', '1995-01-10', 'P', 'Alamat Contoh Samaran', '080000000000', 'O']]
         );
       });
     }
@@ -477,6 +477,7 @@ window.TPMB_TAHAP4 = (function () {
           const idxName = normH.indexOf('nama');
           const idxNik = normH.indexOf('nik');
           const idxDob = normH.indexOf('tanggallahir');
+          const idxSex = normH.findIndex((h) => ['jeniskelamin', 'jk', 'sex', 'kelamin'].includes(h));
           const idxAddr = normH.indexOf('alamat');
           const idxPhone = normH.indexOf('nohp');
           const idxBlood = normH.indexOf('golongandarah');
@@ -487,16 +488,26 @@ window.TPMB_TAHAP4 = (function () {
           }
 
           const st = S.getState();
-          const existingNiks = new Set(st.patients.map((p) => (p.nik || '').trim()).filter(Boolean));
+          const existingNiks = new Set(st.patients.map((p) => String(p.nik || '').replace(/[\s.]/g, '')).filter(Boolean));
           let successCount = 0;
           const failedRows = [];
 
           parsed.rows.forEach((row) => {
             const c = row.cells;
             const name = (c[idxName] || '').trim();
-            const nik = idxNik >= 0 ? (c[idxNik] || '').trim() : '';
+            const nik = idxNik >= 0 ? String(c[idxNik] || '').replace(/[\s.]/g, '') : '';
             const rawDob = idxDob >= 0 ? (c[idxDob] || '').trim() : '';
             const dob = normalizeCsvDate(rawDob);
+            const rawSex = idxSex >= 0 ? String(c[idxSex] || '').trim().toUpperCase().replace(/[^A-Z]/g, '') : '';
+            let sex = 'P';
+            if (rawSex === '' || rawSex === 'P' || rawSex === 'PEREMPUAN' || rawSex === 'WANITA') {
+              sex = 'P';
+            } else if (rawSex === 'L' || rawSex === 'LAKI' || rawSex === 'LAKILAKI') {
+              sex = 'L';
+            } else {
+              failedRows.push({ line: row.lineNumber, name: name || '(kosong)', reason: `JenisKelamin tidak valid ("${c[idxSex]}")` });
+              return;
+            }
             const address = idxAddr >= 0 ? (c[idxAddr] || '').trim() : '';
             const phone = idxPhone >= 0 ? (c[idxPhone] || '').trim() : '';
             const bloodType = idxBlood >= 0 ? (c[idxBlood] || '').trim().toUpperCase() : '';
@@ -526,7 +537,7 @@ window.TPMB_TAHAP4 = (function () {
               name,
               nik,
               dob,
-              sex: 'P',
+              sex,
               phone,
               bloodType,
               category: 'Umum',
@@ -582,14 +593,14 @@ window.TPMB_TAHAP4 = (function () {
           <form id="form-pin-bidan">
             <div class="form-group">
               <label for="pin-bidan-input">PIN Bidan Pemilik (Akses Penuh) ${auth.bidanPinSet ? '<span class="badge badge-success">Sudah Diatur</span>' : '<span class="badge badge-warning">Belum Diatur</span>'}</label>
-              <input type="password" id="pin-bidan-input" inputmode="numeric" minlength="4" placeholder="Minimal 4 digit/karakter" required />
+              <input type="password" id="pin-bidan-input" minlength="6" placeholder="Minimal 6 karakter (angka/huruf)" required />
             </div>
             <button type="submit" class="btn btn-primary btn-sm">${I('kunci')} Simpan PIN Bidan</button>
           </form>
           <form id="form-pin-asisten">
             <div class="form-group">
               <label for="pin-asisten-input">PIN Asisten / Admin (Terbatas) ${auth.asistenPinSet ? '<span class="badge badge-success">Sudah Diatur</span>' : '<span class="badge badge-muted">Belum Diatur</span>'}</label>
-              <input type="password" id="pin-asisten-input" inputmode="numeric" minlength="4" placeholder="Minimal 4 digit/karakter" required />
+              <input type="password" id="pin-asisten-input" minlength="6" placeholder="Minimal 6 karakter (angka/huruf)" required />
             </div>
             <div class="flex gap-8">
               <button type="submit" class="btn btn-secondary btn-sm">${I('kunci')} Simpan PIN Asisten</button>
@@ -631,8 +642,8 @@ window.TPMB_TAHAP4 = (function () {
         e.preventDefault();
         const input = document.getElementById(inputId);
         const pin = input.value.trim();
-        if (pin.length < 4) {
-          S.showToast('PIN minimal 4 karakter.', 'danger');
+        if (pin.length < 6) {
+          S.showToast('PIN minimal 6 karakter.', 'danger');
           return;
         }
         try {
@@ -789,7 +800,7 @@ window.TPMB_TAHAP4 = (function () {
             </div>
             <div class="form-group">
               <label for="bp-amt">Nominal Klaim (Rp) *</label>
-              <input type="number" id="bp-amt" required min="0" ${S.isBidan() ? '' : 'max="2000000"'} value="" placeholder="-" />
+              <input type="number" id="bp-amt" required min="1" ${S.isBidan() ? '' : 'max="2000000"'} value="" placeholder="-" />
             </div>
             <div class="form-group">
               <label for="bp-sep">No. Kartu BPJS / SEP</label>
@@ -823,6 +834,9 @@ window.TPMB_TAHAP4 = (function () {
               <tbody>
                 ${st.bpjsClaims.map((c) => {
                   const p = S.getPatient(c.patientId);
+                  const bpTransitions = S.isBidan()
+                    ? ({ Dicatat: ['Dicatat', 'Diajukan', 'Disetujui', 'Ditolak'], Diajukan: ['Diajukan', 'Disetujui', 'Ditolak'], Ditolak: ['Ditolak', 'Diajukan'], Disetujui: ['Disetujui'] }[c.status] || [c.status])
+                    : (c.status === 'Dicatat' ? ['Dicatat', 'Diajukan'] : [c.status]);
                   return `<tr>
                     <td>${S.formatDateID(c.date)}</td>
                     <td>${p ? `<strong>${esc(p.name)}</strong><br/><span class="text-muted">${esc(p.noRM)}</span>` : '-'}</td>
@@ -830,11 +844,8 @@ window.TPMB_TAHAP4 = (function () {
                     <td>${esc(c.bpjsNumber || '-')}</td>
                     <td>${S.isBidan() ? S.formatRupiah(c.amount) : 'Terbatas'}</td>
                     <td>
-                      <select class="bp-status-sel u-auto" data-id="${esc(c.id)}" aria-label="Status klaim BPJS ${esc(p ? p.name : c.serviceType)}">
-                        <option value="Dicatat" ${c.status === 'Dicatat' ? 'selected' : ''}>Dicatat</option>
-                        <option value="Diajukan" ${c.status === 'Diajukan' ? 'selected' : ''}>Diajukan</option>
-                        ${S.isBidan() || c.status === 'Disetujui' ? `<option value="Disetujui" ${c.status === 'Disetujui' ? 'selected' : ''}>Disetujui</option>` : ''}
-                        ${S.isBidan() || c.status === 'Ditolak' ? `<option value="Ditolak" ${c.status === 'Ditolak' ? 'selected' : ''}>Ditolak</option>` : ''}
+                      <select class="bp-status-sel u-auto" data-id="${esc(c.id)}" ${bpTransitions.length <= 1 ? 'disabled' : ''} aria-label="Status klaim BPJS ${esc(p ? p.name : c.serviceType)}">
+                        ${bpTransitions.map((opt) => `<option value="${esc(opt)}" ${c.status === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
                       </select>
                     </td>
                     <td>
@@ -1014,20 +1025,31 @@ window.TPMB_TAHAP4 = (function () {
         </div>`;
 
       document.getElementById('ss-env').addEventListener('change', (e) => {
-        document.getElementById('ss-prod-warning').classList.toggle('hidden', e.target.value !== 'production');
+        const nextEnv = e.target.value === 'production' ? 'production' : 'sandbox';
+        document.getElementById('ss-prod-warning').classList.toggle('hidden', nextEnv !== 'production');
+        const nextCfg = ssData && ssData.configs && ssData.configs[nextEnv];
+        if (nextCfg) {
+          document.getElementById('ss-org').value = nextCfg.organizationId || '';
+          document.getElementById('ss-cid').value = nextCfg.clientId || '';
+          document.getElementById('ss-practitioner').value = nextCfg.practitionerIhs || '';
+          document.getElementById('ss-location').value = nextCfg.locationId || '';
+        }
+        const secretEl = document.getElementById('ss-secret');
+        if (secretEl) secretEl.value = '';
       });
       document.getElementById('form-satusehat').addEventListener('submit', async (e) => {
         e.preventDefault();
+        const selectedEnv = document.getElementById('ss-env').value === 'production' ? 'production' : 'sandbox';
         const typedSecret = document.getElementById('ss-secret').value.trim();
         try {
           await window.__TPMB_SATUSEHAT__.saveConfig({
-            environment: document.getElementById('ss-env').value,
+            environment: selectedEnv,
             organizationId: document.getElementById('ss-org').value,
             clientId: document.getElementById('ss-cid').value,
             practitionerIhs: document.getElementById('ss-practitioner').value,
             locationId: document.getElementById('ss-location').value
           });
-          if (typedSecret) await window.__TPMB_SET_SATUSEHAT_SECRET__(typedSecret);
+          if (typedSecret) await window.__TPMB_SET_SATUSEHAT_SECRET__(typedSecret, selectedEnv);
           S.showToast('Konfigurasi SATUSEHAT tersimpan. Belum ada data yang dikirim.', 'success');
           await renderSatusehat();
         } catch (err) {
@@ -1036,13 +1058,14 @@ window.TPMB_TAHAP4 = (function () {
       });
       const delSecret = document.getElementById('btn-delete-secret');
       if (delSecret) delSecret.addEventListener('click', async () => {
+        const selectedEnv = document.getElementById('ss-env').value === 'production' ? 'production' : 'sandbox';
         if (!(await A.confirmAction({
           title: 'Hapus client secret SATUSEHAT?',
           message: 'Secret dihapus dan antrean kembali menunggu kredensial. Catatan klinis dan antreannya tidak hilang.',
           confirmLabel: 'Ya, Hapus Secret'
         }))) return;
         try {
-          await window.__TPMB_SET_SATUSEHAT_SECRET__('');
+          await window.__TPMB_SET_SATUSEHAT_SECRET__('', selectedEnv);
           S.showToast('Client secret SATUSEHAT dihapus.', 'success');
           await renderSatusehat();
         } catch (err) { S.showToast('Secret belum terhapus: ' + err.message, 'danger'); }
@@ -1086,12 +1109,12 @@ window.TPMB_TAHAP4 = (function () {
       if (sendQueue) sendQueue.addEventListener('click', async () => {
         if (!(await A.confirmAction({
           title: `Kirim antrean ke ${envLabel} sekarang?`,
-          message: `Maksimal 20 kunjungan yang antre atau gagal akan dicoba sekarang ke ${envLabel}. Tidak ada jadwal otomatis sesudah ini. ${cfg.environment === 'production' ? 'Periksa lagi bahwa ini memang data resmi TPMB.' : 'Sandbox seharusnya memakai data samaran.'}`,
+          message: `Maksimal 5 kunjungan yang antre atau gagal akan dicoba sekarang ke ${envLabel}. Tidak ada jadwal otomatis sesudah ini. ${cfg.environment === 'production' ? 'Periksa lagi bahwa ini memang data resmi TPMB.' : 'Sandbox seharusnya memakai data samaran.'}`,
           confirmLabel: `Ya, Kirim Antrean ke ${envLabel}`,
           danger: cfg.environment === 'production'
         }))) return;
         sendQueue.disabled = true;
-        await run(() => window.__TPMB_SATUSEHAT__.sendQueue(), (r) => `${r.attempted} dicoba: ${r.sent} terkirim, ${r.failed} gagal, ${r.waiting} menunggu kredensial.`);
+        await run(() => window.__TPMB_SATUSEHAT__.sendQueue(), (r) => `${r.attempted} dicoba: ${r.sent} terkirim, ${r.failed} gagal, ${r.waiting} menunggu kredensial${r.remaining > 0 ? `, ${r.remaining} masih menunggu di antrean.` : '.'}`);
       });
       ssPanel.querySelectorAll('[data-ss-preview]').forEach((b) => b.addEventListener('click', async () => {
         try {
@@ -1140,15 +1163,37 @@ window.TPMB_TAHAP4 = (function () {
       e.preventDefault();
       const patId = document.getElementById('bp-pat').value;
       const p = S.getPatient(patId);
+      const bpDate = document.getElementById('bp-date').value;
+      const bpSvc = document.getElementById('bp-svc').value;
+      if (!p) { S.showToast('Pilih pasien terlebih dahulu.', 'danger'); return; }
+      if (!bpDate || bpDate > S.todayISO()) { S.showToast('Tanggal pelayanan klaim BPJS wajib sah dan tidak di masa depan.', 'danger'); return; }
       if (!document.getElementById('bp-amt').value.trim()) { S.showToast('Nominal klaim wajib diisi.', 'danger'); return; }
       const bpAmount = Number(document.getElementById('bp-amt').value);
+      const maxAmt = S.isBidan() ? 100_000_000 : 2_000_000;
+      if (!Number.isFinite(bpAmount) || bpAmount <= 0) {
+        S.showToast('Nominal klaim BPJS wajib angka lebih dari 0.', 'danger');
+        return;
+      }
+      if (bpAmount > maxAmt) {
+        S.showToast(
+          S.isBidan()
+            ? 'Nominal klaim BPJS melebihi batas wajar Rp100.000.000.'
+            : 'Nominal klaim BPJS oleh Asisten maksimal Rp2.000.000.',
+          'danger'
+        );
+        return;
+      }
       const badBp = S.validateQtyPrice({ price: bpAmount, priceLabel: 'Nominal klaim' });
       if (badBp) { S.showToast(badBp, 'danger'); return; }
+      if (st.bpjsClaims.some((c) => c.patientId === patId && c.date === bpDate && c.serviceType === bpSvc)) {
+        S.showToast('Klaim BPJS pasien, tanggal, dan jenis pelayanan yang sama sudah tercatat.', 'danger');
+        return;
+      }
       const claim = {
         id: S.uid('bpjs'),
         patientId: patId,
-        date: document.getElementById('bp-date').value,
-        serviceType: document.getElementById('bp-svc').value,
+        date: bpDate,
+        serviceType: bpSvc,
         amount: bpAmount,
         bpjsNumber: document.getElementById('bp-sep').value.trim() || (p ? p.bpjsNumber || '' : ''),
         status: document.getElementById('bp-status').value,
@@ -1170,6 +1215,7 @@ window.TPMB_TAHAP4 = (function () {
           S.addAuditLog('Bridging BPJS', 'Ubah Status', `${c.serviceType} -> ${c.status}`);
           S.saveState();
           S.showToast(`Status klaim diubah menjadi ${c.status}.`);
+          A.renderCurrent();
         }
       });
     });

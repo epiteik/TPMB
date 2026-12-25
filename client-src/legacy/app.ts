@@ -80,8 +80,17 @@ window.TPMB_APP = (function () {
     return selectedPatientId;
   }
 
+  const patientChangeListeners = [];
+
+  function onPatientChange(fn) {
+    if (typeof fn === 'function') patientChangeListeners.push(fn);
+  }
+
   function setSelectedPatientId(id) {
-    selectedPatientId = id || '';
+    const next = id || '';
+    if (next === selectedPatientId) return;
+    selectedPatientId = next;
+    patientChangeListeners.forEach((fn) => { try { fn(selectedPatientId); } catch (e) {} });
   }
 
   function navigate(tab, patientId) {
@@ -89,7 +98,7 @@ window.TPMB_APP = (function () {
       S.showToast('Akses ditolak: Asisten tidak dapat membuka Pengaturan.', 'danger');
       return;
     }
-    if (patientId !== undefined) selectedPatientId = patientId;
+    if (patientId !== undefined) setSelectedPatientId(patientId);
     activeTab = tab;
     document.querySelectorAll('.nav-item').forEach((btn) => {
       const isActive = btn.dataset.tab === tab;
@@ -783,7 +792,7 @@ window.TPMB_APP = (function () {
       labelClass: 'patient-select-label',
       selectedId: selectedPatientId,
       onSelect: (patientId) => {
-        selectedPatientId = patientId;
+        setSelectedPatientId(patientId);
         if (typeof onChangeCallback === 'function') onChangeCallback(selectedPatientId);
         else renderCurrent();
       }
@@ -801,6 +810,7 @@ window.TPMB_APP = (function () {
               <span class="text-muted">NIK: ${escapeHtml(p.nik || '-')} • HP: ${escapeHtml(p.phone || '-')} • ${escapeHtml(p.category || 'Umum')}</span>
             </div>
             ${p.allergies ? `<span class="allergy-pill">${I('peringatan')} ALERGI: ${escapeHtml(p.allergies)}</span>` : '<span class="badge badge-success">Tidak ada alergi tercatat</span>'}
+            ${(!p.nik || !p.dob || !p.address) ? `<button type="button" class="btn btn-sm btn-secondary" data-tpmb-act="openEditPatientModal" data-tpmb-a1="${escapeHtml(p.id)}">Lengkapi Identitas</button>` : ''}
           </div>
         ` : '<div class="text-muted">Belum ada pasien dipilih. Tambah pasien di menu <strong>Data Pasien</strong> bila masih kosong.</div>'}
       </div>
@@ -1049,11 +1059,14 @@ window.TPMB_APP = (function () {
               <tbody>
                 ${hplSoon.slice(0, 8).map(({ record: r, patient: p }) => {
                   const due = dueLabel(r.hpl);
+                  const ksprGrp = String(r.ksprGroup || '').toUpperCase();
+                  const ksprScore = Number(r.ksprScore);
+                  const ksprDanger = ksprGrp.includes('KRST') || ksprGrp.includes('KRT') || ksprGrp.includes('SANGAT') || ksprGrp.includes('TINGGI') || (r.ksprScore !== '' && r.ksprScore !== null && r.ksprScore !== undefined && Number.isFinite(ksprScore) && ksprScore >= 6);
                   return `<tr>
                     <td><strong>${escapeHtml(p.name)}</strong><br/><span class="text-muted">${escapeHtml(p.noRM || '')}${p.phone ? ' • ' + escapeHtml(p.phone) : ''}</span></td>
                     <td><strong>${S.formatDateID(r.hpl)}</strong><br/><span class="badge ${due.cls}">${daysFromToday(r.hpl) < 0 ? 'Lewat HPL ' + (-daysFromToday(r.hpl)) + ' hari' : due.text}</span></td>
                     <td>${S.formatDateID(r.date)}${r.visitLabel ? '<br/><span class="text-muted">' + escapeHtml(r.visitLabel) + '</span>' : ''}</td>
-                    <td>${r.ksprGroup ? `<span class="badge ${String(r.ksprGroup).toLowerCase().includes('tinggi') || String(r.ksprGroup).toLowerCase().includes('sangat') ? 'badge-danger' : 'badge-muted'}">KSPR ${escapeHtml(r.ksprScore ?? '')} · ${escapeHtml(r.ksprGroup)}</span>` : '<span class="text-muted">-</span>'}</td>
+                    <td>${r.ksprGroup ? `<span class="badge ${ksprDanger ? 'badge-danger' : 'badge-muted'}">KSPR ${escapeHtml(r.ksprScore ?? '')} · ${escapeHtml(r.ksprGroup)}</span>` : '<span class="text-muted">-</span>'}</td>
                     <td class="flex gap-8 flex-wrap">
                       <button class="btn btn-sm btn-secondary" data-tpmb-act="navigate" data-tpmb-a1="anc" data-tpmb-a2="${escapeHtml(p.id)}">ANC</button>
                       ${p.phone ? `<a class="btn btn-sm btn-wa" target="_blank" rel="noopener noreferrer" href="${S.buildWaLink(p.phone, `Halo Ibu ${p.name}, taksiran persalinan Ibu di ${st.settings.practiceName} sekitar ${S.formatDateID(r.hpl)}. Silakan kontrol dan siapkan perlengkapan persalinan, dan segera datang bila ada tanda persalinan. Terima kasih.`)}">Kirim WA</a>` : ''}
@@ -1292,7 +1305,7 @@ window.TPMB_APP = (function () {
     st.queueDisplay.history = [callObj, ...(st.queueDisplay.history || []).filter((h) => h.queueId !== q.id)].slice(0, 20);
     S.addAuditLog('Antrean', 'Panggil', `#${q.number} ${callObj.patientName} -> ${q.room}`);
     S.saveState();
-    if (window.TPMB_TAHAP4) window.TPMB_TAHAP4.speakQueueCall(callObj);
+    if (window.TPMB_TAHAP4 && st.queueDisplay.speechEnabled !== false) window.TPMB_TAHAP4.speakQueueCall(callObj);
     S.showToast(`Memanggil Antrean #${q.number} (${callObj.patientName}).`, 'success');
   }
 
@@ -1530,6 +1543,7 @@ window.TPMB_APP = (function () {
                   <td>${p.allergies ? `<span class="badge badge-danger">${escapeHtml(p.allergies)}</span>` : '<span class="text-muted">-</span>'}</td>
                   <td class="flex gap-8 flex-wrap">
                     <button class="btn btn-sm btn-secondary" data-tpmb-act="openPatientHistory" data-tpmb-a1="${escapeHtml(p.id)}">Riwayat</button>
+                    <button class="btn btn-sm btn-secondary" data-tpmb-act="openEditPatientModal" data-tpmb-a1="${escapeHtml(p.id)}">${I('ubah')} Ubah</button>
                     <button class="btn btn-sm btn-primary" data-tpmb-act="navigate" data-tpmb-a1="workstation" data-tpmb-a2="${escapeHtml(p.id)}">SOAP</button>
                     <button class="btn btn-sm btn-secondary" data-tpmb-act="navigate" data-tpmb-a1="anc" data-tpmb-a2="${escapeHtml(p.id)}">ANC</button>
                     <button class="btn btn-sm btn-secondary" data-tpmb-act="navigate" data-tpmb-a1="kb" data-tpmb-a2="${escapeHtml(p.id)}">KB</button>
@@ -1580,7 +1594,7 @@ window.TPMB_APP = (function () {
       st.patients.unshift(newP);
       S.addAuditLog('Pasien', 'Tambah', `${newP.noRM} · ${newP.name}`);
       S.saveState();
-      selectedPatientId = newP.id;
+      setSelectedPatientId(newP.id);
       S.showToast(`Pasien ${newP.name} tersimpan (${noRM}).`, 'success');
       renderCurrent();
     });
@@ -1620,7 +1634,7 @@ window.TPMB_APP = (function () {
     pat.archived = true;
     pat.archiveReason = reason;
     pat.archivedAt = new Date().toISOString();
-    if (selectedPatientId === id) selectedPatientId = '';
+    if (selectedPatientId === id) setSelectedPatientId('');
     S.addAuditLog('Pasien', 'Arsipkan', `${pat.noRM} · ${pat.name}: ${reason}`);
     S.saveState();
     S.showToast(`Pasien ${pat.name} diarsipkan. Riwayatnya tetap tersimpan.`, 'success');
@@ -1645,6 +1659,122 @@ window.TPMB_APP = (function () {
     S.saveState();
     S.showToast(`Pasien ${pat.name} aktif lagi.`, 'success');
     renderCurrent();
+  }
+
+  function openEditPatientModal(patientId) {
+    const st = S.getState();
+    const pat = st.patients.find((x) => x.id === patientId);
+    if (!pat) return;
+    const cats = ['Umum', 'Ibu Hamil', 'Ibu Nifas', 'Akseptor KB', 'Bayi / Balita', 'BPJS'];
+    const bloods = ['', 'A', 'B', 'AB', 'O'];
+    openModal(`Ubah Identitas Pasien (${pat.noRM})`, `
+      <form id="form-edit-patient">
+        <div class="grid-3">
+          <div class="form-group">
+            <label for="ep-rm">No. RM (tetap)</label>
+            <input type="text" id="ep-rm" value="${escapeHtml(pat.noRM || '')}" readonly disabled />
+          </div>
+          <div class="form-group">
+            <label for="ep-name">Nama Lengkap *</label>
+            <input type="text" id="ep-name" required value="${escapeHtml(pat.name || '')}" />
+          </div>
+          <div class="form-group">
+            <label for="ep-nik">NIK (16 digit)</label>
+            <input type="text" id="ep-nik" value="${escapeHtml(pat.nik || '')}" placeholder="Kosongkan jika belum tahu" />
+          </div>
+          <div class="form-group">
+            <label for="ep-dob">Tanggal Lahir</label>
+            <input type="date" id="ep-dob" value="${escapeHtml(pat.dob || '')}" />
+          </div>
+          <div class="form-group">
+            <label for="ep-sex">Jenis Kelamin</label>
+            <select id="ep-sex">
+              <option value="P" ${pat.sex !== 'L' ? 'selected' : ''}>Perempuan (P)</option>
+              <option value="L" ${pat.sex === 'L' ? 'selected' : ''}>Laki-laki (L)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="ep-phone">No. HP / WhatsApp</label>
+            <input type="text" id="ep-phone" value="${escapeHtml(pat.phone || '')}" placeholder="08xxxxxxxxxx" />
+          </div>
+          <div class="form-group">
+            <label for="ep-cat">Kategori</label>
+            <select id="ep-cat">
+              ${cats.map((c) => `<option value="${escapeHtml(c)}" ${(pat.category || 'Umum') === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="ep-bpjs">No. Kartu BPJS</label>
+            <input type="text" id="ep-bpjs" value="${escapeHtml(pat.bpjsNumber || '')}" />
+          </div>
+          <div class="form-group">
+            <label for="ep-spouse">Nama Suami / Orang Tua</label>
+            <input type="text" id="ep-spouse" value="${escapeHtml(pat.spouseName || '')}" />
+          </div>
+          <div class="form-group">
+            <label for="ep-allergy">Alergi Obat / Makanan</label>
+            <input type="text" id="ep-allergy" value="${escapeHtml(pat.allergies || '')}" />
+          </div>
+          <div class="form-group">
+            <label for="ep-blood">Golongan Darah</label>
+            <select id="ep-blood">
+              ${bloods.map((b) => `<option value="${b}" ${(pat.bloodType || '') === b ? 'selected' : ''}>${b || '-'}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="ep-address">Alamat Lengkap</label>
+          <input type="text" id="ep-address" value="${escapeHtml(pat.address || '')}" placeholder="Alamat domisili" />
+        </div>
+        <div class="flex gap-8 u-actions-end">
+          <button type="button" class="btn btn-secondary" data-tpmb-act="closeModal">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('form-edit-patient').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const nameVal = document.getElementById('ep-name').value.trim();
+      const nikVal = document.getElementById('ep-nik').value.trim().replace(/[\s.]/g, '');
+      const dobVal = document.getElementById('ep-dob').value;
+      const sexVal = document.getElementById('ep-sex').value;
+      const phoneVal = document.getElementById('ep-phone').value.trim();
+      if (!nameVal) { S.showToast('Nama pasien wajib diisi.', 'danger'); return; }
+      const bad = S.validatePatientFields({ nik: nikVal, phone: phoneVal, dob: dobVal, requireDob: false });
+      if (bad) { S.showToast(bad, 'danger'); return; }
+      if (nikVal && st.patients.some((x) => x.id !== patientId && String(x.nik || '').replace(/[\s.]/g, '') === nikVal)) {
+        S.showToast(`NIK ${nikVal} sudah terdaftar pada pasien lain.`, 'danger');
+        return;
+      }
+      if (sexVal === 'L') {
+        const hasOb = [st.ancRecords, st.deliveries, st.nifasRecords, st.ivaRecords, st.sadanisRecords]
+          .some((arr) => Array.isArray(arr) && arr.some((r) => r.patientId === patientId));
+        if (hasOb) {
+          S.showToast('Jenis kelamin tidak dapat diubah menjadi Laki-laki karena pasien sudah memiliki riwayat kebidanan/IVA/SADANIS.', 'danger');
+          return;
+        }
+      }
+      if (Array.isArray(st.stuntingRecords) && st.stuntingRecords.some((r) => r.patientId === patientId && r.sex && r.sex !== sexVal)) {
+        S.showToast('Jenis kelamin bertentangan dengan riwayat pengukuran stunting pasien ini.', 'danger');
+        return;
+      }
+      pat.name = nameVal;
+      pat.nik = nikVal;
+      pat.dob = dobVal;
+      pat.sex = sexVal;
+      pat.phone = phoneVal;
+      pat.category = document.getElementById('ep-cat').value;
+      pat.bpjsNumber = document.getElementById('ep-bpjs').value.trim();
+      pat.spouseName = document.getElementById('ep-spouse').value.trim();
+      pat.allergies = document.getElementById('ep-allergy').value.trim();
+      pat.bloodType = document.getElementById('ep-blood').value;
+      pat.address = document.getElementById('ep-address').value.trim();
+      S.addAuditLog('Pasien', 'Ubah', `${pat.noRM} · ${pat.name}`);
+      S.saveState();
+      closeModal();
+      S.showToast(`Identitas pasien ${pat.name} diperbarui.`, 'success');
+      renderCurrent();
+    });
   }
 
   // ==================== 3b. RIWAYAT PASIEN ====================
@@ -1790,12 +1920,14 @@ window.TPMB_APP = (function () {
       const items = (Array.isArray(r.items) ? r.items : [])
         .map((x) => x ? histParts([x.name, Number(x.qty) > 1 ? `x${x.qty}` : '']) : '').join('; ');
       const status = r.status === 'lunas' ? 'Lunas' : 'Belum lunas';
+      const totalText = r.total === null ? 'Terbatas' : S.formatRupiah(r.total);
+      const paidText = r.paidAmount === null ? 'Terbatas' : (Number(r.paidAmount) > 0 ? S.formatRupiah(r.paidAmount) : '');
       add('kasir', 'Kasir', 'kasir', r,
         `Kasir — ${status}`,
-        histParts([items, S.formatRupiah(r.total)]),
+        histParts([items, totalText]),
         [['Tanggal', historyDateID(r.date)], ['No. tagihan', r.invoiceNo],
-         ['Sumber', r.sourceLabel], ['Item', items], ['Total', S.formatRupiah(r.total)],
-         ['Terbayar', Number(r.paidAmount) > 0 ? S.formatRupiah(r.paidAmount) : ''],
+         ['Sumber', r.sourceLabel], ['Item', items], ['Total', totalText],
+         ['Terbayar', paidText],
          ['Metode', r.method], ['Status', status]]);
     });
 
@@ -2027,10 +2159,10 @@ window.TPMB_APP = (function () {
               <label for="b-name">Pilih Obat dari Katalog (Data Induk) *</label>
               <input type="text" id="b-name" required placeholder="Ketik untuk mencari obat di katalog…" autocomplete="off" />
               <div id="b-name-dropdown" class="autocomplete-list hidden"></div>
-              <div class="flex gap-8 mt-8 u-align-center">
+              ${S.isBidan() ? `<div class="flex gap-8 mt-8 u-align-center">
                 <span class="text-muted">Tidak ada di katalog?</span>
                 <button type="button" class="btn btn-sm btn-secondary" id="btn-quick-add-drug-batch">+ Tambah obat baru ke katalog</button>
-              </div>
+              </div>` : ''}
             </div>
             <div class="form-group">
               <label for="b-cat">Kategori</label>
@@ -2291,7 +2423,7 @@ window.TPMB_APP = (function () {
         // Obat yang diketik tapi belum ada di katalog otomatis disimpan
         // sebagai data induk, supaya sekali jalan tetap bisa masuk.
         const isNewDrug = !S.findDrugByName(name);
-        if (isNewDrug) {
+        if (isNewDrug && S.isBidan()) {
           S.ensureDrugInCatalog({ name, form: unitVal, category: catVal, defaultPrice: priceVal });
         }
         const newBatchId = S.uid('bat');
@@ -2476,7 +2608,7 @@ window.TPMB_APP = (function () {
       details.push({ name: it.name, qty: it.qty, deducted: res.deducted, batches: res.batchesUsed });
     });
     rx.status = 'diserahkan';
-    rx.dispensedAt = new Date().toISOString();
+    rx.dispensedAt = `${S.todayISO()}T${S.nowTime()}:00+08:00`;
     rx.dispensedDetail = details;
     S.addAuditLog('Farmasi', 'Serahkan E-Resep (FEFO)', `${p ? p.name : '-'}: ${details.map((d) => `${d.name} (${d.deducted} dari ${d.batches.map((b) => b.batchNumber).join(',')})`).join(', ')}`);
     S.saveState();
@@ -2602,7 +2734,7 @@ window.TPMB_APP = (function () {
               <label for="inv-drug-name">Obat, dari Katalog Obat / Stok</label>
               <input type="text" id="inv-drug-name" placeholder="Ketik untuk mencari obat…" autocomplete="off" />
               <div id="inv-drug-dropdown" class="autocomplete-list hidden"></div>
-              <button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-quick-add-drug-kasir">+ Tambah obat baru ke katalog</button>
+              ${S.isBidan() ? '<button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-quick-add-drug-kasir">+ Tambah obat baru ke katalog</button>' : ''}
             </div>
           </div>
           <div class="grid-4">
@@ -2633,17 +2765,18 @@ window.TPMB_APP = (function () {
               <tbody>
                 ${st.invoices.map((inv) => {
                   const p = S.getPatient(inv.patientId);
+                  const isRedacted = inv.total === null;
                   const itemsSummary = inv.items.map((it) => `${it.name} x${escapeHtml(it.qty || 1)}`).join(', ');
-                  const msg = p ? `Halo ${p.name}, kuitansi pembayaran ${inv.invoiceNo} tgl ${S.formatDateID(inv.date)} di ${st.settings.practiceName} (${itemsSummary}) sebesar ${S.formatRupiah(inv.total)} (${inv.method || 'Lunas'}). Terima kasih.` : '';
+                  const msg = p && !isRedacted ? `Halo ${p.name}, kuitansi pembayaran ${inv.invoiceNo} tgl ${S.formatDateID(inv.date)} di ${st.settings.practiceName} (${itemsSummary}) sebesar ${S.formatRupiah(inv.total)} (${inv.method || 'Lunas'}). Terima kasih.` : '';
                   return `<tr>
                     <td><strong>${escapeHtml(inv.invoiceNo || 'Tanpa nomor')}</strong><br/><span class="text-muted">${S.formatDateID(inv.date)}</span>${inv.locked ? `<br/><span class="badge badge-muted">${I('kunci')} Shift Terkunci</span>` : ''}</td>
                     <td>${p ? escapeHtml(p.name) : '-'}</td>
                     <td>
                       <ul class="plain-list">
-                        ${inv.items.map((it) => `<li>${escapeHtml(it.name)} x${escapeHtml(it.qty || 1)} (${S.formatRupiah((it.price || 0) * (it.qty || 1))})</li>`).join('')}
+                        ${inv.items.map((it) => `<li>${escapeHtml(it.name)} x${escapeHtml(it.qty || 1)} (${isRedacted || it.price === null ? 'Terbatas' : S.formatRupiah((it.price || 0) * (it.qty || 1))})</li>`).join('')}
                       </ul>
                     </td>
-                    <td><strong>${S.formatRupiah(inv.total)}</strong>${(inv.corrections || []).length ? `<br/><span class="badge badge-warning">Dikoreksi ${inv.corrections.length}x</span>` : ''}</td>
+                    <td><strong>${isRedacted ? 'Terbatas' : S.formatRupiah(inv.total)}</strong>${(inv.corrections || []).length ? `<br/><span class="badge badge-warning">Dikoreksi ${inv.corrections.length}x</span>` : ''}</td>
                     <td>
                       ${inv.status === 'lunas'
                         ? `<span class="badge badge-success">Lunas (${escapeHtml(inv.method)})</span>`
@@ -2654,7 +2787,7 @@ window.TPMB_APP = (function () {
                         <button class="btn btn-sm btn-success" data-tpmb-act="payInvoice" data-tpmb-a1="${escapeHtml(inv.id)}" data-tpmb-a2="Tunai">Tunai</button>
                         <button class="btn btn-sm btn-primary" data-tpmb-act="payWithQrisModal" data-tpmb-a1="${escapeHtml(inv.id)}">QRIS</button>
                         <button class="btn btn-sm btn-secondary" data-tpmb-act="payInvoice" data-tpmb-a1="${escapeHtml(inv.id)}" data-tpmb-a2="Transfer">Transfer</button>
-                      ` : `
+                      ` : isRedacted ? '<span class="text-muted">Terbatas</span>' : `
                         <button class="btn btn-sm btn-secondary" data-tpmb-act="previewReceipt" data-tpmb-a1="${escapeHtml(inv.id)}">${I('cetak')} Struk</button>
                         ${p && p.phone ? `<a class="btn btn-sm btn-wa" target="_blank" rel="noopener noreferrer" href="${S.buildWaLink(p.phone, msg)}">${I('chat')} WA</a>` : ''}
                       `}
@@ -3110,9 +3243,9 @@ window.TPMB_APP = (function () {
     let total = 0;
     openPaid.forEach((inv) => {
       const amt = Number(inv.paidAmount || inv.total || 0);
-      const m = inv.method || 'Tunai';
+      const m = (inv.method || '').trim();
       if (['Tunai', 'QRIS', 'Transfer'].includes(m)) byMethod[m] += amt;
-      else { byMethod.Lainnya += amt; unknown.add(m); }
+      else { byMethod.Lainnya += amt; unknown.add(m || 'Tanpa metode'); }
       total += amt;
     });
     const unknownMethods = Array.from(unknown).join(', ');
@@ -3846,6 +3979,7 @@ window.TPMB_APP = (function () {
 
   // Jalan pintas "tambah obat baru ke katalog" dari formulir mana pun.
   function openQuickAddDrugModal(prefillName, onAdded) {
+    if (!guardBidanAction('menambah obat baru ke katalog')) return;
     const forms = (R.DRUG_FORMS || ['tablet', 'kapsul', 'sirup', 'vial', 'ampul', 'strip', 'set', 'pcs']);
     openModal('Tambah Obat Baru ke Katalog (Data Induk)', `
       <p class="text-muted mb-12">Obat yang ditambah di sini langsung tersimpan sebagai Data Induk dan muncul di semua dropdown obat (Farmasi, E-Resep, Kasir).</p>
@@ -3929,7 +4063,7 @@ window.TPMB_APP = (function () {
     // atribut data yang ter-escape.
     const CLICK_ACTIONS = {
       navigate, callQueuePatient, startExamFromQueue, billQueueToCashier,
-      confirmBooking, rejectBooking, archivePatient, restorePatient, openPatientHistory,
+      confirmBooking, rejectBooking, archivePatient, restorePatient, openEditPatientModal, openPatientHistory,
       setHistoryFilter, toggleHistoryEntry, printPatientHistory, adjustBatch, deleteBatch,
       dispenseEPrescription, printEtiket, openShiftClosingModal, payInvoice,
       payWithQrisModal, previewReceipt, editInvoiceModal, closeModal,
@@ -3993,6 +4127,7 @@ window.TPMB_APP = (function () {
     renderPatientSearchField,
     getSelectedPatientId,
     setSelectedPatientId,
+    onPatientChange,
     openModal,
     closeModal,
     confirmAction,
@@ -4027,6 +4162,7 @@ window.TPMB_APP = (function () {
     deleteVaccine,
     collectPatientHistory,
     openPatientHistory,
+    openEditPatientModal,
     setupDrugSearch,
     renderIcdPicker,
     setupIcdPicker,

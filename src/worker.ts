@@ -21,6 +21,8 @@ interface Env {
   // dipasang: simpan secret SATUSEHAT ditolak sampai kunci ini ada,
   // supaya secret tidak pernah tersimpan plaintext di D1.
   SATUSEHAT_SECRET_KEY?: string;
+  // Token opsional penyiapan pertama (Workers Secret): jika diisi, setupFirstPin mewajibkannya.
+  SETUP_TOKEN?: string;
 }
 
 // Pengerasan keamanan lapisan Cloudflare (20 Des 2026):
@@ -79,21 +81,39 @@ function rateLimited(key: string, max: number, windowMs: number): boolean {
 }
 
 
+async function ensureSettingsTableOnMissing<T>(env: Env, op: () => Promise<T>): Promise<T> {
+  try {
+    return await op();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*settings/i.test(msg)) {
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)").run();
+      return await op();
+    }
+    throw err;
+  }
+}
+
 function kv(env: Env): sec.Kv {
   return {
     secretKey: env.SATUSEHAT_SECRET_KEY,
+    setupToken: env.SETUP_TOKEN,
     async read(key: string): Promise<string> {
-      const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
-        .bind(key)
-        .first<{ value: string }>();
-      return row?.value ?? "";
+      return ensureSettingsTableOnMissing(env, async () => {
+        const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
+          .bind(key)
+          .first<{ value: string }>();
+        return row?.value ?? "";
+      });
     },
     async write(key: string, value: string): Promise<void> {
-      await env.DB.prepare(
-        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      )
-        .bind(key, value)
-        .run();
+      return ensureSettingsTableOnMissing(env, async () => {
+        await env.DB.prepare(
+          "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+          .bind(key, value)
+          .run();
+      });
     },
     // Klaim bersyarat atomik di D1: tulis hanya bila nilai lama persis
     // seperti yang dibaca. Inilah yang membuat rebut slot booking
@@ -103,19 +123,21 @@ function kv(env: Env): sec.Kv {
     // baris yang belum ada sama sekali (simpan pertama): sisipkan
     // hanya bila baris belum ada atau masih kosong.
     async writeIfUnchanged(key: string, expected: string, value: string): Promise<boolean> {
-      const res = expected === ""
-        ? await env.DB.prepare(
-            "INSERT INTO settings (key, value) VALUES (?, ?) " +
-              "ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE settings.value = ''",
-          )
-            .bind(key, value)
-            .run()
-        : await env.DB.prepare(
-            "UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-          )
-            .bind(value, key, expected)
-            .run();
-      return (res.meta?.changes ?? 0) === 1;
+      return ensureSettingsTableOnMissing(env, async () => {
+        const res = expected === ""
+          ? await env.DB.prepare(
+              "INSERT INTO settings (key, value) VALUES (?, ?) " +
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE settings.value = ''",
+            )
+              .bind(key, value)
+              .run()
+          : await env.DB.prepare(
+              "UPDATE settings SET value = ? WHERE key = ? AND value = ?",
+            )
+              .bind(value, key, expected)
+              .run();
+        return (res.meta?.changes ?? 0) === 1;
+      });
     },
     // Tahap 3: banyak kunci satu transaksi D1 batch().
     async writeBatch(pairs: [string, string][]): Promise<void> {
@@ -123,11 +145,13 @@ function kv(env: Env): sec.Kv {
         for (const [key, value] of pairs) await this.write(key, value);
         return;
       }
-      await env.DB.batch(pairs.map(([key, value]) =>
-        env.DB.prepare(
-          "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        ).bind(key, value),
-      ));
+      return ensureSettingsTableOnMissing(env, async () => {
+        await env.DB.batch(pairs.map(([key, value]) =>
+          env.DB.prepare(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          ).bind(key, value),
+        ));
+      });
     },
     // Klaim bersyarat banyak kunci satu transaksi, semua-atau-
     // tidak-sama-sekali: pernyataan gerbang pertama hanya menulis
@@ -170,6 +194,7 @@ function kv(env: Env): sec.Kv {
         }
         return true;
       }
+      return ensureSettingsTableOnMissing(env, async () => {
       // Baris expected kosong dibuat dulu sebagai baris "" (sisip
       // hanya bila belum ada/kosong) supaya syarat gerbang seragam
       // EXISTS(key, expected) untuk semua kunci, termasuk potongan
@@ -236,6 +261,7 @@ function kv(env: Env): sec.Kv {
       ];
       const results = await env.DB.batch(stmts);
       return results.every((r) => (r.meta?.changes ?? 0) === 1);
+      });
     },
   };
 }
@@ -253,7 +279,11 @@ type Args = Record<string, any>;
 // jawaban gagal, hostname/action tidak cocok, jaringan gagal, atau
 // timeout semuanya menolak booking sebelum kuota D1 tersentuh.
 async function verifyTurnstile(env: Env, token: string, ip: string, hostname: string): Promise<void> {
+  const siteKey = (env.TURNSTILE_SITE_KEY ?? "").trim();
   const secret = (env.TURNSTILE_SECRET ?? "").trim();
+  if (siteKey && !secret) {
+    throw new Error("Verifikasi keamanan belum terkonfigurasi lengkap di layanan.");
+  }
   if (!secret) return;
   const reject = () => {
     throw new Error("Verifikasi keamanan belum lolos. Selesaikan verifikasi lalu coba lagi.");
@@ -290,7 +320,7 @@ async function verifyTurnstile(env: Env, token: string, ip: string, hostname: st
 const ACTIONS = new Map<string, (env: Env, a: Args, ip: string, hostname: string) => Promise<unknown>>(Object.entries({
   getBootstrap: (env) => sec.getBootstrap(kv(env)),
   login: (env, a, ip) => sec.login(kv(env), a.role, String(a.pin ?? ""), ip),
-  setupFirstPin: (env, a) => sec.setupFirstPin(kv(env), String(a.pin ?? "")),
+  setupFirstPin: (env, a, ip) => sec.setupFirstPin(kv(env), String(a.pin ?? ""), String(a.setupToken ?? ""), ip),
   logout: async (env, a) => {
     await sec.logout(kv(env), String(a.token ?? ""));
     return { ok: true };
@@ -312,7 +342,12 @@ const ACTIONS = new Map<string, (env: Env, a: Args, ip: string, hostname: string
   resetData: (env, a) => sec.resetData(kv(env), String(a.token ?? "")),
   restoreState: (env, a) => sec.restoreState(kv(env), String(a.token ?? ""), String(a.stateJson ?? "")),
   setSatusehatSecret: (env, a) =>
-    sec.setSatusehatSecret(kv(env), String(a.token ?? ""), String(a.secret ?? "")),
+    sec.setSatusehatSecret(
+      kv(env),
+      String(a.token ?? ""),
+      String(a.secret ?? ""),
+      a.environment === "sandbox" || a.environment === "production" ? a.environment : undefined,
+    ),
   getSatusehatStatus: (env, a) => satusehat.getSatusehatStatus(kv(env), String(a.token ?? "")),
   saveSatusehatConfig: (env, a) =>
     satusehat.saveSatusehatConfig(kv(env), String(a.token ?? ""), {
@@ -332,7 +367,7 @@ const ACTIONS = new Map<string, (env: Env, a: Args, ip: string, hostname: string
   getClinicBookings: (env, a) => sec.getClinicBookings(kv(env), String(a.token ?? "")),
   getPublicBooking: async (env, a) => ({
     ...(await sec.getPublicBooking(kv(env), String(a.date ?? ""))),
-    turnstileSiteKey: (env.TURNSTILE_SITE_KEY ?? "").trim(),
+    turnstileSiteKey: (env.TURNSTILE_SECRET ?? "").trim() ? (env.TURNSTILE_SITE_KEY ?? "").trim() : "",
   }),
   submitPublicBooking: async (env, a, ip, hostname) => {
     await verifyTurnstile(env, String(a["cf-turnstile-response"] ?? a.turnstileToken ?? ""), ip, hostname);
@@ -343,7 +378,7 @@ const ACTIONS = new Map<string, (env: Env, a: Args, ip: string, hostname: string
       time: String(a.time ?? ""),
       note: String(a.note ?? ""),
       website: String(a.website ?? ""),
-    });
+    }, ip);
   },
   getPublicDisplay: (env, a) => sec.getPublicDisplay(kv(env), String(a.date ?? "")),
 }));
@@ -403,13 +438,36 @@ function httpsRedirect(request: Request, url: URL): Response | null {
 // kiriman raksasa tidak menumpuk di memori. Kiriman sah di bawah
 // atau tepat pada batas (termasuk cadangan besar yang wajar) dibaca
 // utuh seperti sebelumnya.
+const SMALL_BODY_BYTES = 65_536;
 const MAX_BODY_BYTES = 22_000_000;
+const MAX_CONCURRENT_LARGE_BODIES = 3;
+let activeLargeBodies = 0;
+
+const LARGE_BODY_PREFIX_RE =
+  /^\s*\{\s*"action"\s*:\s*"(saveAppState|restoreState)"\s*,\s*"args"\s*:\s*\{\s*"token"\s*:\s*"([0-9a-f]{64})"/;
 
 type BodyResult =
   | { ok: true; text: string }
-  | { ok: false; status: 400 | 413 };
+  | { ok: false; status: 400 | 413 | 429; error?: string };
 
-async function readBodyLimited(request: Request): Promise<BodyResult> {
+function readPrefixText(chunks: Uint8Array[], extra: Uint8Array, limit = 512): string {
+  const out = new Uint8Array(limit);
+  let pos = 0;
+  for (const ch of chunks) {
+    if (pos >= limit) break;
+    const take = Math.min(ch.byteLength, limit - pos);
+    out.set(ch.subarray(0, take), pos);
+    pos += take;
+  }
+  if (pos < limit) {
+    const take = Math.min(extra.byteLength, limit - pos);
+    out.set(extra.subarray(0, take), pos);
+    pos += take;
+  }
+  return new TextDecoder().decode(out.subarray(0, pos));
+}
+
+async function readBodyLimited(request: Request, env: Env, ipKey: string): Promise<BodyResult> {
   // Jalan pintas: Content-Length jujur yang sudah melewati batas
   // ditolak tanpa membaca badan sama sekali.
   const declared = Number(request.headers.get("content-length") ?? 0);
@@ -419,12 +477,38 @@ async function readBodyLimited(request: Request): Promise<BodyResult> {
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let largeChecked = false;
+  let heldSlot = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
+      if (total > SMALL_BODY_BYTES && !largeChecked) {
+        const prefix = readPrefixText(chunks, value, 512);
+        const match = prefix.match(LARGE_BODY_PREFIX_RE);
+        if (!match) {
+          try { await reader.cancel(); } catch { /* aliran sudah putus */ }
+          return { ok: false, status: 413 };
+        }
+        if (rateLimited(`besar:${ipKey}`, 60, 10 * 60_000)) {
+          try { await reader.cancel(); } catch { /* aliran sudah putus */ }
+          return { ok: false, status: 429, error: "Terlalu banyak kiriman besar. Tunggu beberapa menit." };
+        }
+        if (activeLargeBodies >= MAX_CONCURRENT_LARGE_BODIES) {
+          try { await reader.cancel(); } catch { /* aliran sudah putus */ }
+          return { ok: false, status: 429, error: "Layanan sedang memproses kiriman besar lain. Coba sebentar lagi." };
+        }
+        const role = await sec.roleForToken(kv(env), match[2]!);
+        if (!role || (match[1] === "restoreState" && role !== "bidan")) {
+          try { await reader.cancel(); } catch { /* aliran sudah putus */ }
+          return { ok: false, status: 400, error: "Sesi tidak berlaku atau tidak berhak untuk kiriman besar." };
+        }
+        activeLargeBodies += 1;
+        heldSlot = true;
+        largeChecked = true;
+      }
       if (total > MAX_BODY_BYTES) {
         // Potongan yang melewati batas tidak ditampung dan aliran
         // dibatalkan: pengirim berhenti dibaca di titik ini.
@@ -435,6 +519,8 @@ async function readBodyLimited(request: Request): Promise<BodyResult> {
     }
   } catch {
     return { ok: false, status: 400 };
+  } finally {
+    if (heldSlot) activeLargeBodies = Math.max(0, activeLargeBodies - 1);
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
@@ -459,7 +545,7 @@ function json(body: unknown, status = 200, turnstile = false): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const tsCsp = Boolean((env.TURNSTILE_SITE_KEY ?? "").trim());
+    const tsCsp = Boolean((env.TURNSTILE_SITE_KEY ?? "").trim() && (env.TURNSTILE_SECRET ?? "").trim());
     const redirect = httpsRedirect(request, url);
     if (redirect) return redirect;
     if (url.pathname === "/actions") {
@@ -468,10 +554,14 @@ export default {
       if (origin && origin !== url.origin) return json({ ok: false, error: "Asal permintaan tidak diizinkan." }, 403, tsCsp);
       if (!(request.headers.get("content-type") ?? "").includes("application/json"))
         return json({ ok: false, error: "Kiriman tidak valid." }, 415, tsCsp);
-      const body = await readBodyLimited(request);
+      const ip = request.headers.get("cf-connecting-ip") ?? "tanpa-ip";
+      const ipKey = sec.normalizeIpBucket(ip);
+      if (rateLimited(`semua:${ipKey}`, 3000, 10 * 60_000))
+        return json({ ok: false, error: "Terlalu banyak permintaan. Tunggu beberapa menit." }, 429, tsCsp);
+      const body = await readBodyLimited(request, env, ipKey);
       if (!body.ok)
         return json(
-          { ok: false, error: body.status === 413 ? "Kiriman terlalu besar." : "Kiriman tidak valid." },
+          { ok: false, error: body.error ?? (body.status === 413 ? "Kiriman terlalu besar." : "Kiriman tidak valid.") },
           body.status, tsCsp,
         );
       let rawPayload: unknown;
@@ -490,16 +580,15 @@ export default {
         return json({ ok: false, error: "Kiriman tidak valid." }, 400, tsCsp);
       const handler = typeof payload.action === "string" ? ACTIONS.get(payload.action) : undefined;
       if (!handler) return json({ ok: false, error: "Aksi tidak dikenal." }, 404, tsCsp);
-      const ip = request.headers.get("cf-connecting-ip") ?? "tanpa-ip";
       const action = String(payload.action);
       // Batas laju login per IP+peran, sejalan ember kunci PIN di
       // security.ts: tebakan peran satu tidak mengunci peran lain
       // dari jaringan yang sama.
       const loginRole = (payload.args as Args | undefined)?.role;
       const loginBucket = loginRole === "bidan" || loginRole === "asisten" ? loginRole : "lain";
-      if (action === "login" && rateLimited(`login:${ip}:${loginBucket}`, 20, 10 * 60_000))
+      if (action === "login" && rateLimited(`login:${ipKey}:${loginBucket}`, 20, 10 * 60_000))
         return json({ ok: false, error: "Terlalu banyak percobaan masuk. Tunggu beberapa menit." }, 429, tsCsp);
-      if (action === "submitPublicBooking" && rateLimited(`booking:${ip}`, 5, 10 * 60_000))
+      if (action === "submitPublicBooking" && rateLimited(`booking:${ipKey}`, 5, 10 * 60_000))
         return json({ ok: false, error: "Terlalu banyak booking dari jaringan ini. Tunggu beberapa menit." }, 429, tsCsp);
       // Batas laju aksi berat/publik lain (audit pra-deploy #6),
       // per IP per 10 menit, longgar untuk pemakaian klinik sah
@@ -516,9 +605,7 @@ export default {
         ["getPublicDisplay", 900],
       ]);
       const limit = RATE_LIMITS.get(action);
-      if (limit !== undefined && rateLimited(`${action}:${ip}`, limit, 10 * 60_000))
-        return json({ ok: false, error: "Terlalu banyak permintaan. Tunggu beberapa menit." }, 429, tsCsp);
-      if (rateLimited(`semua:${ip}`, 3000, 10 * 60_000))
+      if (limit !== undefined && rateLimited(`${action}:${ipKey}`, limit, 10 * 60_000))
         return json({ ok: false, error: "Terlalu banyak permintaan. Tunggu beberapa menit." }, 429, tsCsp);
       try {
         const result = await handler(env, (payload.args ?? {}) as Args, ip, url.hostname);

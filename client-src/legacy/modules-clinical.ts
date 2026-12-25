@@ -10,10 +10,21 @@
 
   // ==================== 1. WORKSTATION PEMERIKSAAN TERPADU (SOAP) ====================
   let wsRxItems = [];
+  let wsRxPatientId = '';
+  if (A.onPatientChange) {
+    A.onPatientChange(() => {
+      wsRxItems = [];
+      partografRows = [];
+    });
+  }
 
   A.registerModule('workstation', (el) => {
     const st = S.getState();
     const pid = A.getSelectedPatientId();
+    if (pid !== wsRxPatientId) {
+      wsRxItems = [];
+      wsRxPatientId = pid;
+    }
     const patient = S.getPatient(pid);
     const patVisits = st.visits.filter((v) => v.patientId === pid);
 
@@ -94,7 +105,7 @@
                 <label for="rx-name">Pilih Obat dari Katalog / Stok (ketik untuk mencari)</label>
                 <input type="text" id="rx-name" placeholder="Ketik nama obat dari katalog…" autocomplete="off" />
                 <div id="rx-dropdown" class="autocomplete-list hidden"></div>
-                <button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-quick-add-drug-rx">+ Tambah obat baru ke katalog</button>
+                ${S.isBidan() ? '<button type="button" class="btn btn-sm btn-secondary mt-8" id="btn-quick-add-drug-rx">+ Tambah obat baru ke katalog</button>' : ''}
               </div>
               <div class="form-group">
                 <label for="rx-dose">Aturan Pakai / Dosis</label>
@@ -102,7 +113,7 @@
               </div>
               <div class="form-group">
                 <label for="rx-qty">Jumlah</label>
-                <input type="number" id="rx-qty" min="1" required value="" placeholder="-" />
+                <input type="number" id="rx-qty" min="1" value="" placeholder="-" />
               </div>
               <div class="form-group u-form-foot">
                 <input type="hidden" id="rx-price" value="0" />
@@ -244,7 +255,7 @@
       // Obat di luar katalog/stok: jangan kunci alur — daftarkan otomatis
       // ke Katalog Obat agar berikutnya tinggal pilih dari dropdown.
       const known = S.findDrugByName(name) || S.getDrugPickerList(name).some((x) => x.name.toLowerCase() === name.toLowerCase());
-      if (!known) {
+      if (!known && S.isBidan()) {
         S.ensureDrugInCatalog({ name, form: 'tablet', category: 'Obat', defaultPrice: Number(rxPrice.value || 0) });
         S.saveState();
         S.showToast(`"${name}" belum ada di katalog, ditambahkan otomatis ke Katalog Obat.`, 'success');
@@ -527,17 +538,29 @@
     if (!patient) return;
 
     const hphtEl = document.getElementById('anc-hpht');
+    const ancDateEl = document.getElementById('anc-date');
     const hplEl = document.getElementById('anc-hpl');
     const ukEl = document.getElementById('anc-uk');
-    hphtEl.addEventListener('change', () => {
+    const recalcAncDates = () => {
       if (!hphtEl.value) { hplEl.value = ''; ukEl.value = ''; return; }
-      const d = new Date(hphtEl.value);
-      const hpl = new Date(d.getTime() + 280 * 86400000);
+      const d = new Date(hphtEl.value + 'T00:00:00Z');
+      if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== hphtEl.value) {
+        hplEl.value = '';
+        ukEl.value = '';
+        return;
+      }
+      const hpl = new Date(d.getTime());
+      hpl.setUTCDate(hpl.getUTCDate() + 280);
       hplEl.value = hpl.toISOString().slice(0, 10);
-      const visit = document.getElementById('anc-date').value;
-      const diffWeeks = Math.floor(((visit ? new Date(visit).getTime() : Date.now()) - d.getTime()) / (7 * 86400000));
+      const visitIso = ancDateEl.value || S.todayISO();
+      const visitDate = new Date(visitIso + 'T00:00:00Z');
+      const diffWeeks = isNaN(visitDate.getTime())
+        ? 0
+        : Math.floor((visitDate.getTime() - d.getTime()) / (7 * 86400000));
       ukEl.value = `${Math.max(0, diffWeeks)} minggu`;
-    });
+    };
+    hphtEl.addEventListener('change', recalcAncDates);
+    ancDateEl.addEventListener('change', recalcAncDates);
 
     const calcKspr = () => {
       let total = 2;
@@ -567,7 +590,20 @@
       const ksprFactors = Array.from(document.querySelectorAll('.kspr-cb:checked')).map((c) => c.value);
       const hbVal = document.getElementById('anc-hb').value;
       const protVal = document.getElementById('anc-prot').value;
-      const dateVal = document.getElementById('anc-date').value;
+      const dateVal = ancDateEl.value;
+      const nextVisitVal = document.getElementById('anc-next').value;
+      if (!dateVal || dateVal > S.todayISO()) {
+        S.showToast('Tanggal kunjungan ANC wajib sah dan tidak di masa depan.', 'danger');
+        return;
+      }
+      if (hphtEl.value && hphtEl.value > dateVal) {
+        S.showToast('Tanggal HPHT tidak boleh lebih baru dari tanggal kunjungan ANC.', 'danger');
+        return;
+      }
+      if (nextVisitVal && nextVisitVal < dateVal) {
+        S.showToast('Tanggal kunjungan ulang tidak boleh sebelum tanggal kunjungan ANC.', 'danger');
+        return;
+      }
 
       const rec = {
         id: S.uid('anc'),
@@ -621,10 +657,15 @@
 
   // ==================== 3. PERSALINAN + PARTOGRAF ====================
   let partografRows = [];
+  let partografPatientId = '';
 
   A.registerModule('persalinan', (el) => {
     const st = S.getState();
     const pid = A.getSelectedPatientId();
+    if (pid !== partografPatientId) {
+      partografRows = [];
+      partografPatientId = pid;
+    }
     const patient = S.getPatient(pid);
     const records = st.deliveries.filter((r) => r.patientId === pid);
 

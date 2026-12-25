@@ -143,6 +143,23 @@ function paddedJson(totalBytes: number): string {
   return prefix + "x".repeat(totalBytes - prefix.length - suffix.length) + suffix;
 }
 
+function paddedSaveJson(
+  token: string,
+  stateJson: string,
+  baseVersion: number,
+  baseHash: string,
+  totalBytes: number,
+): string {
+  const prefix =
+    `{"action":"saveAppState","args":{"token":${JSON.stringify(token)},` +
+    `"stateJson":${JSON.stringify(stateJson)},"baseVersion":${baseVersion},` +
+    `"baseHash":${JSON.stringify(baseHash)},"pad":"`;
+  const suffix = '"}}';
+  const padLen = totalBytes - new TextEncoder().encode(prefix + suffix).byteLength;
+  if (padLen < 0) throw new Error("totalBytes too small");
+  return prefix + "x".repeat(padLen) + suffix;
+}
+
 describe("audit #13 batas kiriman 22MB berbasis aliran", () => {
   test("aliran tanpa Content-Length melewati batas: 413 dan pembacaan berhenti", async () => {
     const { env } = fakeEnv();
@@ -159,8 +176,8 @@ describe("audit #13 batas kiriman 22MB berbasis aliran", () => {
     const r = await post(env, "https://uji.local/actions", stream);
     expect(r.status).toBe(413);
     expect(r.text).toContain("Kiriman terlalu besar");
-    // Berhenti begitu lewat 22MB: jauh di bawah aliran tak berujung.
-    expect(enqueued).toBeLessThanOrEqual(25);
+    // Berhenti segera setelah melewati batas 64KB aksi kecil.
+    expect(enqueued).toBeLessThanOrEqual(2);
     expect(cancelled).toBe(true);
   });
 
@@ -188,15 +205,66 @@ describe("audit #13 batas kiriman 22MB berbasis aliran", () => {
     expect(r.status).toBe(413);
   });
 
-  test("kiriman sah besar di bawah batas dan tepat pada batas tetap jalan", async () => {
+  test("aksi kecil publik >64KB ditolak 413 dan saveAppState token palsu >64KB ditolak 400 serta aliran dibatalkan dini", async () => {
     const { env } = fakeEnv();
-    const besar = await post(env, "https://uji.local/actions", paddedJson(5_000_000));
+    const bootBig = await post(env, "https://uji.local/actions", paddedJson(70_000));
+    expect(bootBig.status).toBe(413);
+
+    let enqueued = 0;
+    let cancelled = false;
+    const fakeToken = "a".repeat(64);
+    const head = new TextEncoder().encode(
+      `{"action":"saveAppState","args":{"token":"${fakeToken}","stateJson":"{}","pad":"`,
+    );
+    const filler = new Uint8Array(70_000).fill(120);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        enqueued++;
+        if (enqueued === 1) {
+          const first = new Uint8Array(head.byteLength + filler.byteLength);
+          first.set(head, 0);
+          first.set(filler, head.byteLength);
+          controller.enqueue(first);
+        } else {
+          controller.enqueue(filler);
+        }
+      },
+      cancel() { cancelled = true; },
+    });
+    const fakeRes = await post(env, "https://uji.local/actions", stream);
+    expect(fakeRes.status).toBe(400);
+    expect(enqueued).toBeLessThanOrEqual(2);
+    expect(cancelled).toBe(true);
+  });
+
+  test("kiriman sah besar saveAppState di bawah batas dan tepat pada batas tetap jalan", async () => {
+    const { env } = fakeEnv();
+    const setupRes = await post(env, "https://uji.local/actions",
+      JSON.stringify({ action: "setupFirstPin", args: { pin: "246810" } }));
+    expect(setupRes.status).toBe(200);
+    const token = JSON.parse(setupRes.text).result.token as string;
+    const get1 = await post(env, "https://uji.local/actions",
+      JSON.stringify({ action: "getAppState", args: { token } }));
+    const base1 = JSON.parse(get1.text).result;
+
+    const besar = await post(env, "https://uji.local/actions",
+      paddedSaveJson(token, base1.stateJson, base1.version, base1.stateHash, 5_000_000));
     expect(besar.status).toBe(200);
     expect(besar.text).toContain('"ok":true');
-    const tepat = await post(env, "https://uji.local/actions", paddedJson(LIMIT));
+
+    const get2 = await post(env, "https://uji.local/actions",
+      JSON.stringify({ action: "getAppState", args: { token } }));
+    const base2 = JSON.parse(get2.text).result;
+    const tepat = await post(env, "https://uji.local/actions",
+      paddedSaveJson(token, base2.stateJson, base2.version, base2.stateHash, LIMIT));
     expect(tepat.status).toBe(200);
     expect(tepat.text).toContain('"ok":true');
-    const lewatSatu = await post(env, "https://uji.local/actions", paddedJson(LIMIT + 1));
+
+    const get3 = await post(env, "https://uji.local/actions",
+      JSON.stringify({ action: "getAppState", args: { token } }));
+    const base3 = JSON.parse(get3.text).result;
+    const lewatSatu = await post(env, "https://uji.local/actions",
+      paddedSaveJson(token, base3.stateJson, base3.version, base3.stateHash, LIMIT + 1));
     expect(lewatSatu.status).toBe(413);
   });
 
