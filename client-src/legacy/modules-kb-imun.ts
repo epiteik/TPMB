@@ -81,7 +81,7 @@
               <strong>WHO MEC:</strong> Kategori 1: Aman digunakan tanpa pembatasan
             </div>
 
-            ${A.renderIcdPicker('kb-icd', 'Diagnosis ICD-10 KB (bawaan mengikuti metode dan tindakan)')}
+            ${A.renderIcdPicker('kb-icd', 'Diagnosis ICD-10 KB (bawaan Z30.4, ubah bila perlu)')}
             <button type="submit" class="btn btn-primary mt-8">Simpan Pelayanan KB</button>
           </div>
         </form>
@@ -152,20 +152,6 @@
     updateProtection();
     updateMec();
     const kbIcd = A.setupIcdPicker('kb-icd', 'Z30.4');
-    const updateKbDefault = () => {
-      const action = document.getElementById('kb-action').value;
-      const method = methodEl.value;
-      kbIcd.setDefault(
-        method === 'IUD / AKDR' && action === 'Pasang Baru' ? 'Z30.1'
-        : method === 'IUD / AKDR' ? 'Z30.5'
-        : method === 'Kondom' ? 'Z30.0'
-        : action === 'Cabut' ? 'Z30.8'
-        : 'Z30.4'
-      );
-    };
-    methodEl.addEventListener('change', updateKbDefault);
-    document.getElementById('kb-action').addEventListener('change', updateKbDefault);
-    updateKbDefault();
 
     document.getElementById('form-kb').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -291,7 +277,7 @@
               </div>
               <div id="vac-list-wrap" class="mb-12"></div>
               <div class="form-group"><label for="im-note">Catatan Imunisasi</label><input type="text" id="im-note" placeholder="Lokasi suntik / catatan" /></div>
-              ${A.renderIcdPicker('imun-icd', 'Diagnosis ICD-10 Imunisasi (bawaan mengikuti vaksin dipilih)')}
+              ${A.renderIcdPicker('imun-icd', 'Diagnosis ICD-10 Imunisasi (bawaan Z23, ubah bila perlu)')}
               <button type="submit" class="btn btn-primary">Simpan Kunjungan Imunisasi</button>
             </form>
           `}
@@ -516,21 +502,11 @@
         b.addEventListener('click', () => {
           selectedVaccines.splice(Number(b.dataset.vacRm), 1);
           renderVacList();
-          if (typeof updateImunDefault === 'function') updateImunDefault();
         });
       });
     };
     renderVacList();
     const imunIcd = A.setupIcdPicker('imun-icd', 'Z23');
-    const updateImunDefault = () => {
-      const names = selectedVaccines.map((v) => v.name.toLowerCase()).join(' ');
-      imunIcd.setDefault(
-        /dpt|pentavalen|pentabio|hexaxim/.test(names) ? 'Z27.1'
-        : /hepatitis|hb0|hb-0|hb 0/.test(names) ? 'Z24.6'
-        : /campak|measles|mr\b|mmr|rubela/.test(names) && selectedVaccines.length > 1 ? 'Z27.8'
-        : 'Z23'
-      );
-    };
 
     document.getElementById('btn-add-vac').addEventListener('click', () => {
       selectedVaccines.push({
@@ -539,7 +515,6 @@
       });
       document.getElementById('im-batch').value = '';
       renderVacList();
-      updateImunDefault();
     });
 
     document.getElementById('form-imun').addEventListener('submit', async (e) => {

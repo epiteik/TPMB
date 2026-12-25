@@ -11,11 +11,42 @@
   // ==================== 7. LAPORAN BULANAN (7 BERKAS CSV) ====================
   let reportMonth = S.todayISO().slice(0, 7);
 
+  // Helper murni untuk rekap dan baris CSV laporan ANC (K1–K6).
+  function summarizeAncMonth(ancRecords, month) {
+    const list = (Array.isArray(ancRecords) ? ancRecords : [])
+      .filter((r) => r && String(r.date || '').startsWith(month));
+    const counts = { K1: 0, K2: 0, K3: 0, K4: 0, K5: 0, K6: 0 };
+    list.forEach((x) => {
+      const lbl = String(x.visitLabel || '').trim().toUpperCase();
+      if (Object.prototype.hasOwnProperty.call(counts, lbl)) counts[lbl]++;
+    });
+    const highRisk = list.filter((x) =>
+      x.ksprScore !== '' && x.ksprScore !== null && x.ksprScore !== undefined && Number(x.ksprScore) >= 6
+    ).length;
+    return { list, total: list.length, counts, highRisk };
+  }
+
+  function buildAncCsvRows(ancList, getPatientFn) {
+    const lookup = typeof getPatientFn === 'function' ? getPatientFn : () => null;
+    return (Array.isArray(ancList) ? ancList : []).map((r) => {
+      const p = lookup(r.patientId) || {};
+      return [
+        r.date || '', p.noRM || '', p.name || '', p.nik || '',
+        r.visitLabel || '', r.gpa || '', r.ukWeeks ?? '', r.hpl || '',
+        r.td || '', r.tfu ?? '', r.djj ?? '', r.lila ?? '',
+        r.fe ?? '', r.ksprScore ?? '', r.ksprGroup || ''
+      ];
+    });
+  }
+
+  window.TPMB_REPORTS = { summarizeAncMonth, buildAncCsvRows };
+
   A.registerModule('laporan', (el) => {
     const st = S.getState();
     const inMonth = (d) => (d || '').startsWith(reportMonth);
 
-    const ancList = st.ancRecords.filter((r) => inMonth(r.date));
+    const ancSummary = summarizeAncMonth(st.ancRecords, reportMonth);
+    const ancList = ancSummary.list;
     const ttList = ancList.filter((r) => r.tt);
     const delList = st.deliveries.filter((r) => inMonth(r.date));
     const nifasBayiList = st.nifasRecords.filter((r) => inMonth(r.date));
@@ -45,8 +76,8 @@
         <div class="grid-3 mb-12">
           <div class="stat-card">
             <div class="stat-label">1. Laporan ANC</div>
-            <div class="stat-value">${ancList.length} kunjungan</div>
-            <div class="text-muted">K1: ${ancList.filter((x) => x.visitLabel === 'K1').length} • K4: ${ancList.filter((x) => x.visitLabel === 'K4').length} • K6: ${ancList.filter((x) => x.visitLabel === 'K6').length} • KRT/KRST: ${ancList.filter((x) => x.ksprScore >= 6).length}</div>
+            <div class="stat-value">${ancSummary.total} kunjungan</div>
+            <div class="text-muted">K1: ${ancSummary.counts.K1} • K2: ${ancSummary.counts.K2} • K3: ${ancSummary.counts.K3} • K4: ${ancSummary.counts.K4} • K5: ${ancSummary.counts.K5} • K6: ${ancSummary.counts.K6} • KRT/KRST: ${ancSummary.highRisk}</div>
             <button class="btn btn-sm btn-primary mt-8" id="dl-anc">${I('unduh')} Unduh CSV ANC</button>
           </div>
 
@@ -209,10 +240,7 @@
     // 1. CSV ANC
     document.getElementById('dl-anc').addEventListener('click', () => {
       const headers = ['Tanggal', 'No RM', 'Nama Ibu', 'NIK', 'Kunjungan', 'GPA', 'UK (mgg)', 'HPL', 'TD', 'TFU (cm)', 'DJJ', 'LILA (cm)', 'Fe (tab)', 'Skor KSPR', 'Kelompok Risiko'];
-      const rows = ancList.map((r) => {
-        const p = S.getPatient(r.patientId) || {};
-        return [r.date, p.noRM || '', p.name || '', p.nik || '', r.visitLabel, r.gpa, r.ukWeeks, r.hpl, r.td, r.tfu, r.djj, r.lila, r.fe, r.ksprScore, r.ksprGroup];
-      });
+      const rows = buildAncCsvRows(ancList, S.getPatient);
       S.downloadCSV(`Laporan_Bulanan_ANC_${reportMonth}.csv`, headers, rows);
     });
 

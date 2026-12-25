@@ -125,6 +125,9 @@ window.TPMB_TAHAP4 = (function () {
     const dateHint = () => S.formatDateID(selectedDate);
 
     const renderForm = (resultHtml) => {
+      const bookingAddr = A.formatPracticeAddress ? A.formatPracticeAddress(info.address) : '';
+      const bookingSched = String(info.schedule || '').trim();
+      const bookingMeta = [bookingAddr ? esc(bookingAddr) : '', bookingSched ? `Jadwal: ${esc(bookingSched)}` : ''].filter(Boolean).join(' • ');
       pubEl.innerHTML = `
         <div class="public-wrap">
           <div class="public-card">
@@ -133,7 +136,7 @@ window.TPMB_TAHAP4 = (function () {
                 <span class="badge badge-info">Pendaftaran Online Pasien</span>
                 <h1 class="public-title">${esc(info.practiceName)}</h1>
                 <p class="text-muted">${info.bidanName ? 'Bidan ' + esc(info.bidanName) + ' • ' : ''}SIPB: ${esc(info.sipb || '-')}</p>
-                <p class="text-muted">${esc(info.address || '-')} • Jadwal: ${esc(info.schedule || '-')}</p>
+                ${bookingMeta ? `<p class="text-muted">${bookingMeta}</p>` : ''}
               </div>
             </div>
 
@@ -282,12 +285,14 @@ window.TPMB_TAHAP4 = (function () {
     let qrSvg = '';
     try { qrSvg = window.TPMB_QR ? window.TPMB_QR.toSvg(bookingUrl, 180) : ''; } catch (e) { qrSvg = ''; }
 
+    const displayAddr = A.formatPracticeAddress ? A.formatPracticeAddress(d.address) : '';
     pubEl.innerHTML = `
       <div class="display-screen">
         <header class="display-header">
           <div>
             <h1>${esc(d.practiceName)}</h1>
             <p>${d.bidanName ? 'Bidan ' + esc(d.bidanName) + ' • ' : ''}${S.formatDateID(d.date)} • <span id="disp-clock">${S.nowTime()}</span></p>
+            ${displayAddr ? `<p class="display-empty">${esc(displayAddr)}</p>` : ''}
           </div>
           <div class="flex gap-8 items-center">
             <button type="button" class="btn btn-sm ${voice ? 'btn-primary' : 'btn-secondary'}" id="disp-toggle-voice" aria-pressed="${voice ? 'true' : 'false'}">

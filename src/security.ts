@@ -1444,6 +1444,12 @@ export interface Bootstrap {
   bidanName: string;
 }
 
+export function cleanPracticeAddress(raw: unknown): string {
+  const v = String(raw ?? "").trim();
+  if (!v || v === "-" || /^alamat$/i.test(v)) return "";
+  return v;
+}
+
 interface PublicMeta {
   practiceName: string;
   bidanName: string;
@@ -5869,7 +5875,7 @@ export async function getPublicBooking(kv: Kv, date: string) {
     practiceName: meta.practiceName || "TPMB Mandiri",
     bidanName: meta.bidanName,
     sipb: meta.sipb,
-    address: meta.address,
+    address: cleanPracticeAddress(meta.address),
     schedule: meta.schedule,
     phone: meta.phone,
   };
@@ -6095,6 +6101,7 @@ function buildPublicDisplay(state: AnyRecord, today: string) {
   return {
     practiceName: str(settings["practiceName"]) || "TPMB Mandiri",
     bidanName: str(settings["bidanName"]),
+    address: cleanPracticeAddress(settings["address"]),
     schedule: str(settings["schedule"]),
     date: today,
     currentCall,

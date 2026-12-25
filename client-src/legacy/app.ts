@@ -8,10 +8,21 @@ window.TPMB_APP = (function () {
 
   let activeTab = 'beranda';
   let selectedPatientId = '';
+  let pendingQueueExam = null;
   let editingTariffId = '';
   let editingDrugId = '';
   let editingVaccineId = '';
   const handlers = {};
+
+  function getPendingQueueExam(patientId) {
+    if (!pendingQueueExam) return null;
+    if (patientId && pendingQueueExam.patientId !== patientId) return null;
+    return { ...pendingQueueExam };
+  }
+
+  function clearPendingQueueExam() {
+    pendingQueueExam = null;
+  }
 
   const TAB_TITLES = {
     beranda: 'Beranda Operasional',
@@ -90,6 +101,9 @@ window.TPMB_APP = (function () {
     const next = id || '';
     if (next === selectedPatientId) return;
     selectedPatientId = next;
+    if (pendingQueueExam && pendingQueueExam.patientId !== selectedPatientId) {
+      pendingQueueExam = null;
+    }
     patientChangeListeners.forEach((fn) => { try { fn(selectedPatientId); } catch (e) {} });
   }
 
@@ -97,6 +111,9 @@ window.TPMB_APP = (function () {
     if (tab === 'pengaturan' && !S.isBidan()) {
       S.showToast('Akses ditolak: Asisten tidak dapat membuka Pengaturan.', 'danger');
       return;
+    }
+    if (tab !== 'workstation') {
+      pendingQueueExam = null;
     }
     if (patientId !== undefined) setSelectedPatientId(patientId);
     activeTab = tab;
@@ -307,8 +324,16 @@ window.TPMB_APP = (function () {
       .replace(/'/g, '&#39;');
   }
 
+  function formatPracticeAddress(raw) {
+    const v = String(raw ?? '').trim();
+    if (!v || v === '-' || /^alamat$/i.test(v)) return '';
+    return v;
+  }
+
   function buildKopHtml() {
     const set = S.getState().settings;
+    const kopAddr = formatPracticeAddress(set.address);
+    const kopPhone = String(set.phone || '').trim();
     const logoHtml = set.logoDataUrl
       ? `<img src="${escapeHtml(set.logoDataUrl)}" alt="Logo praktik" class="kop-logo" />`
       : '';
@@ -318,7 +343,7 @@ window.TPMB_APP = (function () {
         <div class="letter-kop-text">
           <h2>${escapeHtml(set.practiceName || 'PRAKTIK MANDIRI BIDAN')}</h2>
           <p>Penanggung Jawab: ${escapeHtml(set.bidanName || '-')} | SIPB: ${escapeHtml(set.sipb || '-')}</p>
-          <p>${escapeHtml(set.address || '-')} | Telp/WA: ${escapeHtml(set.phone || '-')}</p>
+          <p>${kopAddr ? `${escapeHtml(kopAddr)} | ` : ''}Telp/WA: ${escapeHtml(kopPhone || '-')}</p>
         </div>
       </div>
     `;
@@ -1009,7 +1034,7 @@ window.TPMB_APP = (function () {
                       <td>${p ? escapeHtml(p.name) : '-'}</td>
                       <td>${escapeHtml(q.room || 'Poli KIA')}</td>
                       <td><span class="badge ${q.status === 'selesai' ? 'badge-success' : q.status === 'diperiksa' ? 'badge-info' : 'badge-warning'}">${escapeHtml(q.status)}</span></td>
-                      <td><button class="btn btn-sm btn-secondary" data-tpmb-act="navigate" data-tpmb-a1="workstation" data-tpmb-a2="${escapeHtml(q.patientId)}">Periksa</button></td>
+                      <td><button class="btn btn-sm btn-secondary" data-tpmb-act="startExamFromQueue" data-tpmb-a1="${escapeHtml(q.id)}" data-tpmb-a2="${escapeHtml(q.patientId)}">Periksa</button></td>
                     </tr>`;
                   }).join('')}
                 </tbody>
@@ -1420,10 +1445,20 @@ window.TPMB_APP = (function () {
       S.saveState();
     }
     if (q && q.serviceCategory === 'Wellness / Home Care') {
+      pendingQueueExam = null;
       navigate('wellness', patientId);
     } else if (q && q.serviceCategory === 'USG') {
+      pendingQueueExam = null;
       navigate('usg', patientId);
     } else {
+      pendingQueueExam = q && String(q.serviceName || '').trim() ? {
+        queueId: q.id,
+        patientId: q.patientId || patientId,
+        serviceName: String(q.serviceName || '').trim(),
+        serviceCategory: String(q.serviceCategory || '').trim(),
+        servicePrice: Number(q.servicePrice || 0),
+        billed: Boolean(q.billed)
+      } : null;
       navigate('workstation', patientId);
     }
   }
@@ -1536,9 +1571,11 @@ window.TPMB_APP = (function () {
             <table>
               <thead><tr><th>No. RM</th><th>Nama &amp; Usia</th><th>NIK / HP</th><th>Alergi</th><th>Aksi</th></tr></thead>
               <tbody>
-                ${filtered.map((p) => `<tr>
+                ${filtered.map((p) => {
+                  const pBlood = resolvePatientBloodType(st, p);
+                  return `<tr>
                   <td><strong>${escapeHtml(p.noRM)}</strong><br/><span class="badge badge-muted">${escapeHtml(p.category || 'Umum')}</span></td>
-                  <td><strong>${escapeHtml(p.name)}</strong>${p.sex ? ` (${escapeHtml(p.sex)})` : ''}${p.bloodType ? ` <span class="badge badge-info">Gol. ${escapeHtml(p.bloodType)}</span>` : ''}${p.archived ? ' <span class="badge badge-danger">Diarsipkan</span>' : ''}<br/><span class="text-muted">${S.calcAgeYears(p.dob)} th • Lahir ${S.formatDateID(p.dob)}</span>${p.archived && p.archiveReason ? `<br/><span class="text-muted">Alasan: ${escapeHtml(p.archiveReason)}</span>` : ''}</td>
+                  <td><strong>${escapeHtml(p.name)}</strong>${p.sex ? ` (${escapeHtml(p.sex)})` : ''}${pBlood ? ` <span class="badge badge-info">Gol. ${escapeHtml(pBlood)}</span>` : ''}${p.archived ? ' <span class="badge badge-danger">Diarsipkan</span>' : ''}<br/><span class="text-muted">${S.calcAgeYears(p.dob)} th • Lahir ${S.formatDateID(p.dob)}</span>${p.archived && p.archiveReason ? `<br/><span class="text-muted">Alasan: ${escapeHtml(p.archiveReason)}</span>` : ''}</td>
                   <td>NIK: ${escapeHtml(p.nik || '-')}<br/>HP: ${escapeHtml(p.phone || '-')}</td>
                   <td>${p.allergies ? `<span class="badge badge-danger">${escapeHtml(p.allergies)}</span>` : '<span class="text-muted">-</span>'}</td>
                   <td class="flex gap-8 flex-wrap">
@@ -1552,7 +1589,8 @@ window.TPMB_APP = (function () {
                       ? `<button class="btn btn-sm btn-secondary" data-tpmb-act="restorePatient" data-tpmb-a1="${escapeHtml(p.id)}">Aktifkan Lagi</button>`
                       : `<button class="btn btn-sm btn-danger" data-tpmb-act="archivePatient" data-tpmb-a1="${escapeHtml(p.id)}">Arsipkan</button>`) : ''}
                   </td>
-                </tr>`).join('')}
+                </tr>`;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -1824,6 +1862,38 @@ window.TPMB_APP = (function () {
       .filter(([, v]) => (typeof v === 'string' || typeof v === 'number') && v !== '' && v !== '-');
   }
 
+  function historyDateSortKey(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''));
+    if (!m) return '';
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3]
+      ? `${m[1]}-${m[2]}-${m[3]}` : '';
+  }
+  function historyTimeSortKey(timeStr) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(timeStr || ''));
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+  }
+  function resolvePatientBloodType(st, patient) {
+    if (!patient) return '';
+    const direct = typeof patient.bloodType === 'string' ? patient.bloodType.trim() : '';
+    if (direct && direct !== '-') return direct;
+    const labs = Array.isArray(st && st.labRecords) ? st.labRecords : [];
+    const candidates = [];
+    labs.forEach((r, idx) => {
+      if (!r || r.patientId !== patient.id) return;
+      const tid = String(r.testId || '').trim().toLowerCase();
+      const tname = String(r.testName || '').trim().toLowerCase();
+      if (tid !== 'goldar' && tname !== 'golongan darah' && !tname.startsWith('golongan darah')) return;
+      const val = (typeof r.result === 'string' || typeof r.result === 'number') ? String(r.result).trim() : '';
+      if (!val || val === '-') return;
+      candidates.push({ val, dateKey: historyDateSortKey(r.date), timeKey: historyTimeSortKey(r.time), idx });
+    });
+    if (!candidates.length) return '';
+    candidates.sort((a, b) =>
+      b.dateKey.localeCompare(a.dateKey) || b.timeKey.localeCompare(a.timeKey) || a.idx - b.idx);
+    return candidates[0].val;
+  }
+
   // Agregasi murni dari state: satu entri per catatan tersimpan milik
   // pasien ini, urut terbaru. Teks mentah di sini, escape saat render.
   function collectPatientHistory(st, patientId) {
@@ -1840,7 +1910,8 @@ window.TPMB_APP = (function () {
     mine(st.ancRecords).forEach((r) => add('anc', 'ANC', 'anc', r,
       `ANC ${r.visitLabel || ''}`.trim(),
       histParts([histVal('TD', r.td), histVal('DJJ', r.djj), histVal('TFU', r.tfu, ' cm'),
-        Number(r.fe) > 0 ? `Fe ${r.fe} tablet` : '', histVal('KSPR', r.ksprGroup)]),
+        Number(r.fe) > 0 ? `Fe ${r.fe} tablet` : '', histVal('KSPR', r.ksprGroup),
+        histIcd(r.icd10) ? `ICD-10 ${histIcd(r.icd10)}` : '']),
       [['Tanggal', historyDateID(r.date)], ['Jam', r.time], ['Kunjungan', r.visitLabel],
        ['GPA', r.gpa], ['HPHT', historyDateID(r.hpht)], ['HPL', historyDateID(r.hpl)],
        ['Usia kehamilan', r.ukWeeks ? `${r.ukWeeks} minggu` : ''], ['TD', r.td],
@@ -1871,7 +1942,8 @@ window.TPMB_APP = (function () {
     mine(st.kbRecords).forEach((r) => add('kb', 'KB', 'kb', r,
       histParts([`KB ${r.method || ''}`.trim(), r.actionType]),
       histParts([r.nextVisitDate ? `Kembali ${historyDateID(r.nextVisitDate)}` : '',
-        histVal('TD', r.td), r.mecCategory !== undefined && r.mecCategory !== '' ? `WHO MEC ${r.mecCategory}` : '']),
+        histVal('TD', r.td), r.mecCategory !== undefined && r.mecCategory !== '' ? `WHO MEC ${r.mecCategory}` : '',
+        histIcd(r.icd10) ? `ICD-10 ${histIcd(r.icd10)}` : '']),
       [['Tanggal', historyDateID(r.date)], ['Jam', r.time], ['Metode', r.method],
        ['Tindakan', r.actionType], ['Status akseptor', r.acceptorStatus],
        ['TD', r.td], ['BB', r.bb], ['Masa proteksi', r.protectionLabel],
@@ -1884,7 +1956,8 @@ window.TPMB_APP = (function () {
         .map((v) => v ? histParts([v.name, v.batch ? `batch ${v.batch}` : '']) : '').join('; ');
       add('imunisasi', 'Imunisasi', 'imunisasi', r,
         histParts(['Imunisasi', vac]),
-        histParts([r.nextVisitDate ? `Kembali ${historyDateID(r.nextVisitDate)}` : '', r.note]),
+        histParts([r.nextVisitDate ? `Kembali ${historyDateID(r.nextVisitDate)}` : '',
+          histIcd(r.icd10) ? `ICD-10 ${histIcd(r.icd10)}` : '', r.note]),
         [['Tanggal', historyDateID(r.date)], ['Jam', r.time], ['Vaksin', vac],
          ['ICD-10', histIcd(r.icd10)], ['Kembali', historyDateID(r.nextVisitDate)],
          ['Catatan', r.note]]);
@@ -1934,7 +2007,8 @@ window.TPMB_APP = (function () {
     mine(st.deliveries).forEach((r) => add('persalinan', 'Persalinan', 'persalinan', r,
       histParts(['Persalinan', r.deliveryType]),
       histParts([r.babySex ? `Bayi ${r.babySex}` : '', histVal('BB', r.bb, ' gram'),
-        histVal('PB', r.pb, ' cm'), histVal('APGAR', r.apgar)]),
+        histVal('PB', r.pb, ' cm'), histVal('APGAR', r.apgar),
+        histIcd(r.icd10) ? `ICD-10 ${histIcd(r.icd10)}` : '']),
       [['Tanggal', historyDateID(r.date)], ['Jam', r.time], ['Jenis persalinan', r.deliveryType],
        ['Jenis kelamin bayi', r.babySex], ['Nama bayi', r.babyName],
        ['BB bayi', r.bb], ['PB bayi', r.pb], ['APGAR', r.apgar],
@@ -1946,7 +2020,8 @@ window.TPMB_APP = (function () {
       add('nifas', 'Nifas & BBL', 'nifas', r,
         histParts(['Nifas', r.stage]),
         histParts([histVal('TD', r.td), histVal('Suhu ibu', r.temp, '°C'),
-          bbl.bb ? `BB bayi ${bbl.bb} gram` : '']),
+          bbl.bb ? `BB bayi ${bbl.bb} gram` : '',
+          histIcd(r.icd10) ? `ICD-10 ${histIcd(r.icd10)}` : '']),
         [['Tanggal', historyDateID(r.date)], ['Jam', r.time], ['Tahap', r.stage],
          ['TD ibu', r.td], ['Suhu ibu', r.temp], ['TFU', r.tfu], ['Lochea', r.lochea],
          ['Perineum', r.perineum], ['ASI', r.asi], ['Vitamin A', r.vitA ? 'Ya' : ''],
@@ -1987,18 +2062,8 @@ window.TPMB_APP = (function () {
 
     // Tanggal mustahil (2026-13-45, 31 Feb) dan tanggal rusak urut
     // paling bawah; jam lama tanpa nol depan (9:00) tetap urut benar.
-    const sortKey = (e) => {
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(e.date);
-      if (!m) return '';
-      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-      return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3]
-        ? `${m[1]}-${m[2]}-${m[3]}` : '';
-    };
-    const timeKey = (e) => {
-      const m = /^(\d{1,2}):(\d{2})/.exec(e.time);
-      return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
-    };
-    out.sort((a, b) => sortKey(b).localeCompare(sortKey(a)) || timeKey(b).localeCompare(timeKey(a)));
+    out.sort((a, b) => historyDateSortKey(b.date).localeCompare(historyDateSortKey(a.date))
+      || historyTimeSortKey(b.time).localeCompare(historyTimeSortKey(a.time)));
     return out;
   }
 
@@ -2030,6 +2095,7 @@ window.TPMB_APP = (function () {
     const st = S.getState();
     const patient = (st.patients || []).find((p) => p.id === historyPatientId);
     if (!patient) return;
+    const bloodType = resolvePatientBloodType(st, patient);
     const all = collectPatientHistory(st, patient.id);
     const rows = historyFilter === 'semua' ? all : all.filter((e) => e.type === historyFilter);
     const filterLabel = (HISTORY_FILTERS.find(([k]) => k === historyFilter) || [])[1] || 'Semua';
@@ -2040,7 +2106,7 @@ window.TPMB_APP = (function () {
         <div class="letter-num">Dicetak: ${historyDateID(S.todayISO())} · Saringan: ${escapeHtml(filterLabel)}</div>
         <p><strong>${escapeHtml(patient.name)}</strong> (${escapeHtml(patient.noRM || '-')}) ·
           ${escapeHtml(historyAgeText(patient))} · HP ${escapeHtml(patient.phone || '-')} ·
-          Gol. darah ${escapeHtml(patient.bloodType || '-')} · Alergi: ${escapeHtml(patient.allergies || '-')}</p>
+          Gol. darah ${escapeHtml(bloodType || '-')} · Alergi: ${escapeHtml(patient.allergies || '-')}</p>
         ${rows.length === 0 ? '<p>Belum ada kunjungan tercatat.</p>' : `
           <table class="letter-table" style="width:100%;">
             <thead><tr><th>Tanggal</th><th>Jenis</th><th>Kunjungan</th><th>Ringkasan</th></tr></thead>
@@ -2070,6 +2136,7 @@ window.TPMB_APP = (function () {
         </div>`;
       return;
     }
+    const bloodType = resolvePatientBloodType(st, patient);
     const all = collectPatientHistory(st, patient.id);
     const present = new Set(all.map((e) => e.type));
     const filters = HISTORY_FILTERS.filter(([k]) => HISTORY_ALWAYS.includes(k) || present.has(k));
@@ -2082,7 +2149,7 @@ window.TPMB_APP = (function () {
           <div>
             <h2 class="card-title">${escapeHtml(patient.name)}${patient.archived ? ' <span class="badge badge-danger">Diarsipkan</span>' : ''}</h2>
             <p class="text-muted">${escapeHtml(patient.noRM || '-')} · ${escapeHtml(historyAgeText(patient))} ·
-              ${escapeHtml(patient.phone || '-')} · Gol. darah ${escapeHtml(patient.bloodType || '-')} ·
+              ${escapeHtml(patient.phone || '-')} · Gol. darah ${escapeHtml(bloodType || '-')} ·
               Alergi: ${escapeHtml(patient.allergies || '-')}</p>
             ${patient.archived && patient.archiveReason ? `<p class="text-muted">Alasan arsip: ${escapeHtml(patient.archiveReason)}</p>` : ''}
           </div>
@@ -2623,13 +2690,13 @@ window.TPMB_APP = (function () {
     const p = S.getPatient(rx.patientId);
     const set = st.settings;
     const printArea = document.getElementById('print-area');
+    const etiketAddr = formatPracticeAddress(set.address);
     printArea.innerHTML = `
       <div class="etiket-grid">
         ${rx.items.map((it) => `
           <div class="etiket-card">
             <div class="etiket-head">
-              <strong>${escapeHtml(set.practiceName || 'TPMB')}</strong><br/>
-              <span>${escapeHtml(set.address || '')}</span>
+              <strong>${escapeHtml(set.practiceName || 'TPMB')}</strong>${etiketAddr ? `<br/><span>${escapeHtml(etiketAddr)}</span>` : ''}
             </div>
             <div class="etiket-meta">
               <div>Tgl: ${S.formatDateID(rx.date)}</div>
@@ -3184,12 +3251,13 @@ window.TPMB_APP = (function () {
     const itemsSummary = inv.items.map((it) => `${it.name} x${escapeHtml(it.qty || 1)}`).join(', ');
     const waMsg = p ? `Halo ${p.name}, kuitansi pembayaran ${inv.invoiceNo} tgl ${S.formatDateID(inv.date)} di ${set.practiceName} (${itemsSummary}) sebesar ${S.formatRupiah(inv.total)} (${inv.method || 'Lunas'}). Terima kasih.` : '';
 
+    const rcpAddr = formatPracticeAddress(set.address);
     const buildThermalHtml = (widthMm) => `
       <div class="receipt-thermal w-${widthMm}">
         ${set.logoDataUrl ? `<div style="text-align:center; margin-bottom:4px;"><img src="${escapeHtml(set.logoDataUrl)}" alt="Logo praktik" style="max-height:38px;" /></div>` : ''}
         <div style="text-align:center; font-weight:bold;">${escapeHtml(set.practiceName)}</div>
         <div style="text-align:center; font-size:11px;">${escapeHtml(set.bidanName || '')}${set.sipb ? ' • SIPB: ' + escapeHtml(set.sipb) : ''}</div>
-        <div style="text-align:center; font-size:11px;">${escapeHtml(set.address || '-')}</div>
+        ${rcpAddr ? `<div style="text-align:center; font-size:11px;">${escapeHtml(rcpAddr)}</div>` : ''}
         <hr style="border:none; border-top:1px dashed #333; margin:6px 0;"/>
         <div>No: ${escapeHtml(inv.invoiceNo)}</div>
         <div>Tgl: ${S.formatDateID(inv.date)}</div>
@@ -3874,7 +3942,7 @@ window.TPMB_APP = (function () {
       }));
     };
     const setDefault = (code) => {
-      if (touched || !code) return;
+      if (touched || !code || selected.length > 0) return;
       const found = byCode(code);
       selected = found ? [{ code: found.code, name: found.name, primary: true }] : [];
       render();
@@ -3902,10 +3970,12 @@ window.TPMB_APP = (function () {
       drop.classList.remove('hidden');
       drop.querySelectorAll('.autocomplete-item').forEach((item) => item.addEventListener('click', () => {
         const found = byCode(item.dataset.code);
-        if (found && !selected.some((x) => x.code === found.code)) {
+        if (found) {
           touched = true;
-          selected.push({ code: found.code, name: found.name, primary: selected.length === 0 });
-          render();
+          if (!selected.some((x) => x.code === found.code)) {
+            selected.push({ code: found.code, name: found.name, primary: selected.length === 0 });
+            render();
+          }
         }
         input.value = '';
         drop.classList.add('hidden');
@@ -4127,6 +4197,8 @@ window.TPMB_APP = (function () {
     renderPatientSearchField,
     getSelectedPatientId,
     setSelectedPatientId,
+    getPendingQueueExam,
+    clearPendingQueueExam,
     onPatientChange,
     openModal,
     closeModal,
@@ -4135,6 +4207,7 @@ window.TPMB_APP = (function () {
     latestColdChain,
     addDaysISO,
     escapeHtml,
+    formatPracticeAddress,
     buildKopHtml,
     buildSignatureHtml,
     callQueuePatient,
@@ -4160,6 +4233,7 @@ window.TPMB_APP = (function () {
     editVaccine,
     cancelEditVaccine,
     deleteVaccine,
+    resolvePatientBloodType,
     collectPatientHistory,
     openPatientHistory,
     openEditPatientModal,

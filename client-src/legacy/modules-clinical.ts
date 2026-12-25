@@ -27,6 +27,26 @@
     }
     const patient = S.getPatient(pid);
     const patVisits = st.visits.filter((v) => v.patientId === pid);
+    const queueCtx = A.getPendingQueueExam ? A.getPendingQueueExam(pid) : null;
+    const liveQueue = queueCtx ? st.queues.find((x) => x.id === queueCtx.queueId) : null;
+    const queueAlreadyBilled = Boolean(liveQueue ? liveQueue.billed : queueCtx && queueCtx.billed);
+    const normSvc = (s) => String(s || '').trim().toLowerCase();
+    let selectedTariffVal = '';
+    let fallbackQueueOpt = '';
+    if (queueCtx && queueCtx.serviceName && !queueAlreadyBilled) {
+      const targetName = normSvc(queueCtx.serviceName);
+      const targetPrice = Number(queueCtx.servicePrice || 0);
+      let matchedTariff = st.settings.tariffs.find((t) => normSvc(t.name) === targetName && Number(t.price) === targetPrice);
+      if (!matchedTariff && !(targetPrice > 0)) {
+        matchedTariff = st.settings.tariffs.find((t) => normSvc(t.name) === targetName);
+      }
+      if (matchedTariff) {
+        selectedTariffVal = matchedTariff.id;
+      } else {
+        selectedTariffVal = '__queue__';
+        fallbackQueueOpt = `<option value="__queue__" data-price="${esc(targetPrice)}" data-name="${esc(queueCtx.serviceName)}" selected>${esc(queueCtx.serviceName)} (${S.formatRupiah(targetPrice)}) — dari Antrean</option>`;
+      }
+    }
 
     el.innerHTML = `
       ${A.renderPatientSelector()}
@@ -52,8 +72,14 @@
                 <label for="ws-tariff">Layanan / Tarif Konsultasi</label>
                 <select id="ws-tariff">
                   <option value="">-- Tanpa Tarif Jasa --</option>
-                  ${st.settings.tariffs.map((t) => `<option value="${esc(t.id)}" data-price="${esc(t.price)}" data-name="${esc(t.name)}">${esc(t.name)} (${S.formatRupiah(t.price)})</option>`).join('')}
+                  ${fallbackQueueOpt}
+                  ${st.settings.tariffs.map((t) => `<option value="${esc(t.id)}" data-price="${esc(t.price)}" data-name="${esc(t.name)}" ${t.id === selectedTariffVal ? 'selected' : ''}>${esc(t.name)} (${S.formatRupiah(t.price)})</option>`).join('')}
                 </select>
+                ${queueCtx && queueCtx.serviceName
+                  ? (queueAlreadyBilled
+                    ? `<p class="text-muted mt-8">Layanan antrean (${esc(queueCtx.serviceName)}) sudah ditagihkan ke Kasir.</p>`
+                    : `<p class="text-muted mt-8">Layanan dibawa dari antrean (${esc(queueCtx.serviceName)}). Tetap bisa diubah sebelum simpan.</p>`)
+                  : ''}
               </div>
               <div class="form-group">
                 <label for="ws-allergy">Catatan Alergi Pasien</label>
@@ -361,6 +387,11 @@
         });
       }
 
+      if (trfOpt && trfOpt.value && liveQueue && !liveQueue.billed) {
+        liveQueue.billed = true;
+      }
+      if (A.clearPendingQueueExam) A.clearPendingQueueExam();
+
       S.addAuditLog('Workstation SOAP', 'Tambah Kunjungan', `${patient.name} (${visit.icd10.map((c) => c.code).join(', ') || 'SOAP'})${!isExternal && wsRxItems.length ? ' + E-Resep' : ''}`);
       wsRxItems = [];
       S.saveState();
@@ -575,13 +606,6 @@
     };
     document.querySelectorAll('.kspr-cb').forEach((cb) => cb.addEventListener('change', calcKspr));
     const ancIcd = A.setupIcdPicker('anc-icd', 'Z34.9');
-    const updateAncDefault = () => {
-      const gpa = document.getElementById('anc-gpa').value.trim().toUpperCase();
-      const g = gpa.match(/G\s*(\d+)/);
-      ancIcd.setDefault(g ? (Number(g[1]) <= 1 ? 'Z34.0' : 'Z34.8') : 'Z34.9');
-    };
-    document.getElementById('anc-gpa').addEventListener('input', updateAncDefault);
-    document.getElementById('anc-k').addEventListener('change', updateAncDefault);
 
     document.getElementById('form-anc').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -733,7 +757,7 @@
               <label for="del-note">Kondisi Ibu &amp; Catatan Persalinan</label>
               <input type="text" id="del-note" placeholder="Keadaan umum ibu baik, perdarahan normal, robekan perineum..." />
             </div>
-            ${A.renderIcdPicker('delivery-icd', 'Diagnosis ICD-10 Persalinan (bawaan mengikuti jenis persalinan)')}
+            ${A.renderIcdPicker('delivery-icd', 'Diagnosis ICD-10 Persalinan (bawaan O80.0, ubah bila perlu)')}
             <button type="submit" class="btn btn-primary">Simpan Persalinan &amp; Partograf</button>
           </div>
         </form>
@@ -810,9 +834,6 @@
     });
 
     const deliveryIcd = A.setupIcdPicker('delivery-icd', 'O80.0');
-    document.getElementById('del-type').addEventListener('change', (e) => {
-      deliveryIcd.setDefault(e.target.value === 'Sungsang' ? 'O80.1' : e.target.value === 'Rujuk' ? 'O26.9' : 'O80.0');
-    });
 
     document.getElementById('form-delivery').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -927,7 +948,7 @@
             </div>
           </div>
           <div class="card">
-            ${A.renderIcdPicker('nifas-icd', 'Diagnosis ICD-10 Ibu Nifas (bawaan mengikuti KF1-KF4)')}
+            ${A.renderIcdPicker('nifas-icd', 'Diagnosis ICD-10 Ibu Nifas (bawaan Z39.0, ubah bila perlu)')}
             <p class="text-muted">Kode bayi tidak dicampur ke diagnosis ibu. Bayi baru lahir memerlukan identitas dan kunjungan sendiri sebelum data bayinya dikirim ke SATUSEHAT.</p>
           </div>
           <button type="submit" class="btn btn-primary">Simpan Kontrol Nifas &amp; BBL</button>
@@ -956,9 +977,6 @@
     if (!patient) return;
 
     const nifasIcd = A.setupIcdPicker('nifas-icd', 'Z39.0');
-    document.getElementById('nf-stage').addEventListener('change', (e) => {
-      nifasIcd.setDefault(e.target.value === 'KF1' ? 'Z39.0' : 'Z39.2');
-    });
 
     document.getElementById('form-nifas').addEventListener('submit', (e) => {
       e.preventDefault();
